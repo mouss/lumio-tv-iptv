@@ -248,6 +248,7 @@ Lumio TV permet à Moussa de regarder son abonnement IPTV sur sa Mi Box, en ne c
 |---|---|---|
 | `PLAN.md` | plan du projet | départ |
 | `AGENTS.md` / `CLAUDE.md` | règles de travail de l'agent | départ |
+| `README.md` | présentation du projet : fonctionnalités, prérequis, déploiement, sécurité, avancement | après l'étape 10 |
 | `settings.gradle.kts`, `build.gradle.kts`, `gradle.properties` | configuration Gradle du projet | étape 1 |
 | `gradle/libs.versions.toml` | versions des plugins et bibliothèques (AGP 8.7.3, Kotlin 2.0.21, Compose BOM, tv-material, Media3 1.4.1, JUnit 4.13.2 pour les tests, KSP, Room 2.6.1, Coil 2.7.0) | étape 1, modifié étapes 2, 4 et 5 |
 | `gradlew`, `gradle/wrapper/` | Gradle wrapper 8.11.1 | étape 1 |
