@@ -1,0 +1,41 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="320dp"
+    android:height="180dp"
+    android:viewportWidth="320"
+    android:viewportHeight="180">
+
+    <path
+        android:fillColor="@color/lumio_bg"
+        android:pathData="M0,0 H320 V180 H0 Z" />
+    <path
+        android:fillColor="@color/lumio_bg_light"
+        android:pathData="M180,0 H320 V180 H100 Z" />
+
+    <!-- Pastille lecture -->
+    <path
+        android:fillColor="@color/lumio_accent"
+        android:pathData="M26,90 a20,20 0 1,0 40,0 a20,20 0 1,0 -40,0 Z" />
+    <path
+        android:fillColor="@color/lumio_bg"
+        android:pathData="M40,80 L56,90 L40,100 Z" />
+
+    <!-- Lumio -->
+    <path
+        android:pathData="M84,68 V112 H102 M112,82 V100 Q112,112 123,112 Q134,112 134,100 V82 M134,82 V112 M145,112 V82 M145,93 Q145,82 154,82 Q163,82 163,93 V112 M163,93 Q163,82 172,82 Q181,82 181,93 V112 M192,84 V112 M203,97 a13,15 0 1,0 26,0 a13,15 0 1,0 -26,0"
+        android:strokeWidth="7"
+        android:strokeColor="#FFFFFFFF"
+        android:strokeLineCap="round"
+        android:strokeLineJoin="round" />
+    <path
+        android:fillColor="#FFFFFFFF"
+        android:pathData="M187.5,71 a4.5,4.5 0 1,0 9,0 a4.5,4.5 0 1,0 -9,0 Z" />
+
+    <!-- TV -->
+    <path
+        android:pathData="M245,68 H271 M258,68 V112 M280,68 L293,112 L306,68"
+        android:strokeWidth="7"
+        android:strokeColor="@color/lumio_accent"
+        android:strokeLineCap="round"
+        android:strokeLineJoin="round" />
+</vector>

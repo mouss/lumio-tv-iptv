@@ -1,0 +1,18 @@
+# Build
+.gradle/
+build/
+app/build/
+*.apk
+
+# Machine locale et secrets (identifiants IPTV, chemin du SDK)
+local.properties
+.env
+
+# Divers
+.idea/
+*.iml
+.DS_Store
+.kotlin/
+
+# Fichiers de travail locaux de l'agent (sessions, compétences locales)
+.claude/

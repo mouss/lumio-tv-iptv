@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Fond sombre dès l'ouverture, sans flash blanc avant Compose. -->
+    <style name="Theme.LumioTV" parent="android:Theme.DeviceDefault.NoActionBar">
+        <item name="android:windowBackground">@color/lumio_bg</item>
+        <item name="android:windowFullscreen">true</item>
+    </style>
+</resources>

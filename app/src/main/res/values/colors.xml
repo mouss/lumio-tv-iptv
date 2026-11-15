@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="lumio_bg">#FF101424</color>
+    <color name="lumio_bg_light">#FF1E2A4A</color>
+    <color name="lumio_accent">#FFFFB32E</color>
+</resources>

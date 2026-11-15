@@ -1,0 +1,212 @@
+package com.lumio.tv.vod
+
+import android.view.KeyEvent
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.tv.material3.Button
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.media3.common.C
+import androidx.media3.common.Player
+import androidx.tv.material3.Text
+import com.lumio.tv.player.PlayerScreen
+import kotlinx.coroutines.delay
+
+private val Accent = Color(0xFFFFB32E)
+private val Muted = Color(0xFFB0B8CC)
+
+private const val SEEK_STEP_MS = 10_000L
+private const val BAR_VISIBLE_MS = 4_000L
+
+/** Épisode à proposer à la fin de la lecture. */
+class NextEpisode(val label: String, val play: () -> Unit)
+
+/**
+ * Lecture d'un film ou d'un épisode : OK pause / reprise, droite / gauche avance / recule de 10 s.
+ * Une barre (titre, position, durée) s'affiche au début et à chaque action, puis disparaît.
+ * À la fin d'un épisode, « Épisode suivant » est proposé (bouton déjà sélectionné).
+ */
+@Composable
+fun VodPlayerScreen(
+    url: String,
+    title: String,
+    next: NextEpisode? = null,
+    errorHint: String = "Essaie « Ouvrir avec MX Player » sur la fiche · Retour pour la fiche",
+) {
+    var barVisible by remember(url) { mutableStateOf(true) }
+    var barToken by remember { mutableIntStateOf(0) }
+    var ended by remember(url) { mutableStateOf(false) }
+    var showTracks by remember { mutableStateOf(false) }
+    fun showBar() {
+        barVisible = true
+        barToken++
+    }
+    LaunchedEffect(barToken) {
+        delay(BAR_VISIBLE_MS)
+        barVisible = false
+    }
+
+    PlayerScreen(
+        url = url,
+        okTogglesPause = true,
+        errorHint = errorHint,
+        onEnded = {
+            ended = true
+            showBar()
+        },
+        showTracks = showTracks,
+        onShowTracksChange = { showTracks = it },
+        onKey = { event, player ->
+            when (event.keyCode) {
+                KeyEvent.KEYCODE_DPAD_RIGHT, KeyEvent.KEYCODE_MEDIA_FAST_FORWARD -> {
+                    // Sur l'appui, répétitions comprises : garder la touche enfoncée avance par pas de 10 s.
+                    if (event.action == KeyEvent.ACTION_DOWN) {
+                        seekBy(player, SEEK_STEP_MS)
+                        showBar()
+                    }
+                    true
+                }
+                KeyEvent.KEYCODE_DPAD_LEFT, KeyEvent.KEYCODE_MEDIA_REWIND -> {
+                    if (event.action == KeyEvent.ACTION_DOWN) {
+                        seekBy(player, -SEEK_STEP_MS)
+                        showBar()
+                    }
+                    true
+                }
+                KeyEvent.KEYCODE_DPAD_CENTER, KeyEvent.KEYCODE_ENTER, KeyEvent.KEYCODE_NUMPAD_ENTER,
+                KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE -> {
+                    // La pause elle-même est gérée par le lecteur ; on affiche juste la barre.
+                    if (event.action == KeyEvent.ACTION_UP) showBar()
+                    false
+                }
+                KeyEvent.KEYCODE_DPAD_DOWN -> {
+                    // Bas : panneau « Son et sous-titres ».
+                    if (event.action == KeyEvent.ACTION_DOWN && event.repeatCount == 0) showTracks = true
+                    true
+                }
+                KeyEvent.KEYCODE_DPAD_UP -> {
+                    if (event.action == KeyEvent.ACTION_DOWN) showBar()
+                    true
+                }
+                else -> false
+            }
+        },
+    ) { player ->
+        if (ended) EndPanel(next, Modifier.align(Alignment.Center))
+        AnimatedVisibility(
+            visible = barVisible && !ended && !showTracks,
+            enter = fadeIn(),
+            exit = fadeOut(),
+            modifier = Modifier.align(Alignment.BottomCenter),
+        ) {
+            ProgressBar(player, title)
+        }
+    }
+}
+
+@Composable
+private fun EndPanel(next: NextEpisode?, modifier: Modifier) {
+    val buttonFocus = remember { FocusRequester() }
+    Column(
+        modifier = modifier
+            .background(Color(0xE6101424), RoundedCornerShape(16.dp))
+            .padding(horizontal = 48.dp, vertical = 32.dp),
+        verticalArrangement = Arrangement.spacedBy(18.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+    ) {
+        if (next == null) {
+            Text("Fin de la série", color = Color.White, fontSize = 28.sp, fontWeight = FontWeight.Bold)
+            Text("Retour pour revenir à la fiche", color = Muted, fontSize = 18.sp)
+        } else {
+            Text("Épisode suivant", color = Accent, fontSize = 20.sp)
+            Text(next.label, color = Color.White, fontSize = 28.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Button(onClick = next.play, modifier = Modifier.focusRequester(buttonFocus)) {
+                Text("Lire l'épisode suivant", fontSize = 20.sp)
+            }
+            LaunchedEffect(Unit) {
+                withFrameNanos { }
+                runCatching { buttonFocus.requestFocus() }
+            }
+        }
+    }
+}
+
+private fun seekBy(player: Player, deltaMs: Long) {
+    val duration = player.duration.takeIf { it != C.TIME_UNSET && it > 0 } ?: Long.MAX_VALUE
+    player.seekTo((player.currentPosition + deltaMs).coerceIn(0L, duration))
+}
+
+@Composable
+private fun ProgressBar(player: Player, title: String) {
+    // Position relue toutes les 500 ms tant que la barre est visible.
+    val position by produceState(player.currentPosition to player.duration) {
+        while (true) {
+            value = player.currentPosition to player.duration
+            delay(500)
+        }
+    }
+    val (current, duration) = position
+    val hasDuration = duration != C.TIME_UNSET && duration > 0
+    val fraction = if (hasDuration) (current.toFloat() / duration).coerceIn(0f, 1f) else 0f
+
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .background(Brush.verticalGradient(listOf(Color.Transparent, Color(0xF2101424))))
+            .padding(start = 64.dp, end = 64.dp, top = 48.dp, bottom = 40.dp),
+    ) {
+        Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
+            Text(title, color = Color.White, fontSize = 30.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(6.dp)
+                    .background(Color(0x33FFFFFF), RoundedCornerShape(3.dp)),
+            ) {
+                Box(Modifier.fillMaxWidth(fraction).fillMaxHeight().background(Accent, RoundedCornerShape(3.dp)))
+            }
+            Row {
+                Text(formatTime(current), color = Color.White, fontSize = 20.sp, modifier = Modifier.weight(1f))
+                Text("▼ Son et sous-titres", color = Muted, fontSize = 18.sp, modifier = Modifier.weight(1f), textAlign = TextAlign.Center)
+                Text(if (hasDuration) formatTime(duration) else "", color = Muted, fontSize = 20.sp, modifier = Modifier.weight(1f), textAlign = TextAlign.End)
+            }
+        }
+    }
+}
+
+private fun formatTime(ms: Long): String {
+    val total = (ms / 1000).coerceAtLeast(0)
+    val h = total / 3600
+    val m = (total % 3600) / 60
+    val s = total % 60
+    return if (h > 0) "%d:%02d:%02d".format(h, m, s) else "%d:%02d".format(m, s)
+}
