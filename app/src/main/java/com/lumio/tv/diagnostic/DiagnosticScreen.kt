@@ -43,6 +43,7 @@ import com.lumio.tv.data.SeriesDao
 import com.lumio.tv.data.VodDao
 import com.lumio.tv.epg.EpgRepository
 import com.lumio.tv.epg.EpgRequestLog
+import com.lumio.tv.live.formatBytes
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -58,7 +59,19 @@ private val Error = Color(0xFFFF7A6B)
  * et la liste des requêtes faites (action et catégorie, jamais l'URL).
  */
 @Composable
-fun DiagnosticScreen(dao: LiveDao, vodDao: VodDao, seriesDao: SeriesDao, epg: EpgRepository) {
+fun DiagnosticScreen(
+    dao: LiveDao,
+    vodDao: VodDao,
+    seriesDao: SeriesDao,
+    epg: EpgRepository,
+    /** Comptes enregistrés et leurs fichiers sur la box (étape 16). */
+    accounts: List<String>,
+    /** Âge du cache et dernier rafraîchissement automatique (étape 17). */
+    refresh: List<String>,
+    agedHint: String?,
+    /** Debug : vieillit le cache de 25 h pour tester le rafraîchissement au lancement. */
+    onAgeCache: () -> Unit,
+) {
     val liveState by produceState<SyncStateEntity?>(null) { dao.syncState().collect { value = it } }
     val liveRequests by produceState(emptyList<RequestLogEntity>()) { dao.requests().collect { value = it } }
     val vodState by produceState<SyncStateEntity?>(null) { vodDao.syncState().collect { value = it } }
@@ -80,10 +93,15 @@ fun DiagnosticScreen(dao: LiveDao, vodDao: VodDao, seriesDao: SeriesDao, epg: Ep
             verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
             Text("Diagnostic", color = Color.White, fontSize = 36.sp, fontWeight = FontWeight.Bold)
+            Fact("Comptes sur la box", accounts.joinToString("\n").ifEmpty { "—" }, valueSize = 15)
+            Fact("Rafraîchissement automatique", refresh.joinToString("\n").ifEmpty { "—" }, valueSize = 15)
+            androidx.tv.material3.Button(onClick = onAgeCache) { Text("Debug : vieillir le cache de 25 h", fontSize = 15.sp) }
+            if (agedHint != null) Text(agedHint, color = Accent, fontSize = 15.sp)
             Fact("Langues", liveState?.languages ?: vodState?.languages ?: "—")
             SyncFact("Direct", liveState, liveRequests, "chaînes")
-            SyncFact("Films", vodState, vodRequests, "films")
-            SyncFact("Séries", seriesState, seriesRequests, "séries")
+            // Compte M3U : la même lecture remplit les trois espaces, le fichier n'est décrit qu'une fois (Direct).
+            SyncFact("Films", vodState, vodRequests, "films", showFile = false)
+            SyncFact("Séries", seriesState, seriesRequests, "séries", showFile = false)
             // L'application n'appelle jamais xmltv.php : seul get_short_epg existe dans le code.
             Fact("EPG depuis le lancement", "$epgCount × get_short_epg · 0 × xmltv.php")
         }
@@ -101,15 +119,27 @@ fun DiagnosticScreen(dao: LiveDao, vodDao: VodDao, seriesDao: SeriesDao, epg: Ep
 
 /** Résumé d'une synchronisation : date, résultat, durée, volumes, requêtes. */
 @Composable
-private fun SyncFact(title: String, state: SyncStateEntity?, requests: List<RequestLogEntity>, itemLabel: String) {
+private fun SyncFact(
+    title: String,
+    state: SyncStateEntity?,
+    requests: List<RequestLogEntity>,
+    itemLabel: String,
+    showFile: Boolean = true,
+) {
     val value = if (state == null) {
         "Pas encore synchronisé"
     } else {
         val date = SimpleDateFormat("dd/MM à HH:mm", Locale.FRANCE).format(Date(state.startedAt))
         val result = if (state.success) "réussie" else "échec : ${state.message}"
         val failures = requests.count { !it.ok }.let { if (it > 0) " dont $it en échec" else "" }
-        "$date · $result en ${formatDuration(state.durationMs)}\n" +
+        val volumes = if (state.fileBytes != null) {
+            // Compte M3U : une seule requête, le fichier lu en flux.
+            (if (showFile) "Fichier M3U ${formatBytes(state.fileBytes)} · ${state.entriesRead ?: 0} entrées lues\n" else "") +
+                "Gardé : ${state.channelCount} $itemLabel · ${state.categoryCount} catégories"
+        } else {
             "${state.categoryCount} catégories · ${state.channelCount} $itemLabel · ${requests.size} requêtes$failures"
+        }
+        "$date · $result en ${formatDuration(state.durationMs)}\n$volumes"
     }
     Fact(title, value, valueSize = 17)
 }
@@ -118,7 +148,7 @@ private fun SyncFact(title: String, state: SyncStateEntity?, requests: List<Requ
 private fun Fact(label: String, value: String, valueSize: Int = 22) {
     Column {
         Text(label, color = Muted, fontSize = 16.sp)
-        Text(value, color = Color.White, fontSize = valueSize.sp)
+        Text(value, color = Color.White, fontSize = valueSize.sp, lineHeight = (valueSize + 6).sp)
     }
 }
 

@@ -2,6 +2,8 @@ package com.lumio.tv.live
 
 import android.os.SystemClock
 import com.lumio.tv.account.AccountStore
+import com.lumio.tv.account.M3uAccount
+import com.lumio.tv.account.XtreamAccount
 import com.lumio.tv.data.CategoryEntity
 import com.lumio.tv.data.ChannelEntity
 import com.lumio.tv.data.LiveDao
@@ -9,10 +11,14 @@ import com.lumio.tv.data.RequestLogEntity
 import com.lumio.tv.data.SyncStateEntity
 import com.lumio.tv.language.LanguageDetector
 import com.lumio.tv.language.LanguagePrefs
+import com.lumio.tv.m3u.M3uCatalogSync
 import com.lumio.tv.xtream.ApiResult
 import com.lumio.tv.xtream.LiveStream
 import com.lumio.tv.xtream.XtreamApi
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Deferred
+import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
@@ -22,11 +28,13 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
+import java.util.Locale
 import java.util.concurrent.atomic.AtomicInteger
 
 sealed interface SyncStatus {
     data object Idle : SyncStatus
-    data class Running(val done: Int, val total: Int) : SyncStatus
+    /** [label] : progression déjà rédigée (lecture d'un M3U), à la place de « done / total catégories ». */
+    data class Running(val done: Int, val total: Int, val label: String? = null) : SyncStatus
     data class Finished(val success: Boolean, val message: String?) : SyncStatus
 }
 
@@ -40,20 +48,54 @@ class LiveSync(
     private val accountStore: AccountStore,
     private val languagePrefs: LanguagePrefs,
     private val scope: CoroutineScope,
+    /** Compte M3U : une lecture du fichier remplit les trois espaces. */
+    private val m3u: M3uCatalogSync,
 ) {
     private val _status = MutableStateFlow<SyncStatus>(SyncStatus.Idle)
     val status: StateFlow<SyncStatus> = _status.asStateFlow()
 
+    private var job: Deferred<SyncStatus.Finished>? = null
+
     /** Lance une synchronisation, sauf si une autre est déjà en cours. */
+    @Synchronized
     fun start() {
         if (_status.value is SyncStatus.Running) return
         _status.value = SyncStatus.Running(0, 0)
-        scope.launch { _status.value = run() }
+        job = scope.async {
+            val result = try {
+                run()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                // Jamais le message brut : il pourrait contenir une URL avec les identifiants.
+                SyncStatus.Finished(false, "Erreur inattendue (${e.javaClass.simpleName})")
+            }
+            result.also { _status.value = it }
+        }
     }
 
-    /** Après un changement de langues, le cache ne correspond plus : on le vide. */
+    /**
+     * Étape 17 : synchronise et attend le résultat (rejoint celle en cours s'il y en a une).
+     * En cas d'échec, l'ancien cache reste en place : seul le rapport de synchronisation change.
+     */
+    suspend fun refresh(): SyncStatus.Finished {
+        start()
+        return job?.await() ?: SyncStatus.Finished(false, "Synchronisation arrêtée")
+    }
+
+    /**
+     * Après un changement de langues ou de compte, le cache ne correspond plus : on le vide.
+     * Une synchronisation en cours (de l'ancien compte) est d'abord arrêtée.
+     */
     fun clearCache() {
-        scope.launch { dao.clearAll() }
+        val running = job
+        job = null
+        scope.launch {
+            running?.cancelAndJoin()
+            m3u.cancel()
+            dao.clearAll()
+            _status.value = SyncStatus.Idle
+        }
     }
 
     private suspend fun run(): SyncStatus.Finished {
@@ -83,7 +125,11 @@ class LiveSync(
             return fail(message)
         }
 
-        val account = accountStore.load() ?: return fail("Aucun compte enregistré")
+        val account: XtreamAccount = when (val stored = accountStore.loadAccount()) {
+            null -> return fail("Aucun compte enregistré")
+            is M3uAccount -> return m3u.runFor(stored, _status)
+            is XtreamAccount -> stored
+        }
 
         // 1. Liste des catégories (petite) pour savoir lesquelles appartiennent aux langues retenues.
         val categoriesStart = SystemClock.elapsedRealtime()
@@ -179,4 +225,10 @@ class LiveSync(
     private companion object {
         const val PARALLEL_REQUESTS = 6
     }
+}
+
+/** « 52,3 Mo », « 840 Ko ». */
+fun formatBytes(bytes: Long): String = when {
+    bytes >= 1_000_000 -> String.format(Locale.FRANCE, "%.1f Mo", bytes / 1_000_000.0)
+    else -> "${(bytes + 999) / 1000} Ko"
 }

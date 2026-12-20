@@ -15,6 +15,11 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.ui.platform.LocalLifecycleOwner
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -47,6 +52,9 @@ private val Muted = Color(0xFFB0B8CC)
 private const val SEEK_STEP_MS = 10_000L
 private const val BAR_VISIBLE_MS = 4_000L
 
+/** Position enregistrée toutes les 10 s pendant la lecture, et à la sortie du lecteur. */
+private const val SAVE_EVERY_S = 10
+
 /** Épisode à proposer à la fin de la lecture. */
 class NextEpisode(val label: String, val play: () -> Unit)
 
@@ -61,6 +69,10 @@ fun VodPlayerScreen(
     title: String,
     next: NextEpisode? = null,
     errorHint: String = "Essaie « Ouvrir avec MX Player » sur la fiche · Retour pour la fiche",
+    /** Reprise : position de départ. */
+    startPositionMs: Long = 0,
+    /** Position à enregistrer (position, durée, fin atteinte). Liée à [url] : jamais appelée pour un autre contenu. */
+    onPosition: (positionMs: Long, durationMs: Long, ended: Boolean) -> Unit = { _, _, _ -> },
 ) {
     var barVisible by remember(url) { mutableStateOf(true) }
     var barToken by remember { mutableIntStateOf(0) }
@@ -75,12 +87,15 @@ fun VodPlayerScreen(
         barVisible = false
     }
 
+    val currentOnPosition by rememberUpdatedState(onPosition)
     PlayerScreen(
         url = url,
+        startPositionMs = startPositionMs,
         okTogglesPause = true,
         errorHint = errorHint,
         onEnded = {
             ended = true
+            currentOnPosition(0, 1, true)
             showBar()
         },
         showTracks = showTracks,
@@ -121,6 +136,7 @@ fun VodPlayerScreen(
             }
         },
     ) { player ->
+        PositionTracker(player, url, onPosition)
         if (ended) EndPanel(next, Modifier.align(Alignment.Center))
         AnimatedVisibility(
             visible = barVisible && !ended && !showTracks,
@@ -129,6 +145,44 @@ fun VodPlayerScreen(
             modifier = Modifier.align(Alignment.BottomCenter),
         ) {
             ProgressBar(player, title)
+        }
+    }
+}
+
+/**
+ * Relève la position chaque seconde (en mémoire) et l'enregistre toutes les 10 s pendant la lecture,
+ * à la mise en arrière-plan et à la sortie. Le rappel est figé pour chaque [url] : au passage à
+ * l'épisode suivant, la dernière position de l'ancien ne peut pas être écrite sur le nouveau.
+ */
+@Composable
+private fun PositionTracker(player: Player, url: String, onPosition: (Long, Long, Boolean) -> Unit) {
+    val save = remember(url) { onPosition }
+    val last = remember(url) { longArrayOf(-1L, -1L) }
+    fun saveLast() {
+        if (last[1] > 0) save(last[0], last[1], false)
+    }
+    LaunchedEffect(url) {
+        var seconds = 0
+        while (true) {
+            delay(1_000)
+            val duration = player.duration
+            if (duration != C.TIME_UNSET && duration > 0 && player.playbackState == Player.STATE_READY) {
+                last[0] = player.currentPosition
+                last[1] = duration
+            }
+            if (player.isPlaying && ++seconds >= SAVE_EVERY_S) {
+                seconds = 0
+                saveLast()
+            }
+        }
+    }
+    val lifecycleOwner = LocalLifecycleOwner.current
+    DisposableEffect(url, lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event -> if (event == Lifecycle.Event.ON_STOP) saveLast() }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose {
+            lifecycleOwner.lifecycle.removeObserver(observer)
+            saveLast()
         }
     }
 }

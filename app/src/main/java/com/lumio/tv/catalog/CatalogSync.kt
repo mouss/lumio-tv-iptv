@@ -2,7 +2,9 @@ package com.lumio.tv.catalog
 
 import android.os.SystemClock
 import com.lumio.tv.account.AccountStore
+import com.lumio.tv.account.M3uAccount
 import com.lumio.tv.account.XtreamAccount
+import com.lumio.tv.m3u.M3uCatalogSync
 import com.lumio.tv.data.RequestLogEntity
 import com.lumio.tv.data.SyncStateEntity
 import com.lumio.tv.language.LanguageDetector
@@ -10,7 +12,10 @@ import com.lumio.tv.language.LanguagePrefs
 import com.lumio.tv.live.SyncStatus
 import com.lumio.tv.xtream.ApiResult
 import com.lumio.tv.xtream.LiveCategory
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Deferred
+import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
@@ -48,19 +53,50 @@ class CatalogSync<T>(
     private val fetchCategories: suspend (XtreamAccount) -> ApiResult<List<LiveCategory>>,
     private val fetchItems: suspend (XtreamAccount, String) -> ApiResult<List<T>>,
     private val store: CatalogStore<T>,
+    /** Compte M3U : une lecture du fichier remplit les trois espaces. */
+    private val m3u: M3uCatalogSync,
 ) {
+    private var job: Deferred<SyncStatus.Finished>? = null
+
     private val _status = MutableStateFlow<SyncStatus>(SyncStatus.Idle)
     val status: StateFlow<SyncStatus> = _status.asStateFlow()
 
+    @Synchronized
     fun start() {
         if (_status.value is SyncStatus.Running) return
         _status.value = SyncStatus.Running(0, 0)
-        scope.launch { _status.value = run() }
+        job = scope.async {
+            val result = try {
+                run()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                // Jamais le message brut : il pourrait contenir une URL avec les identifiants.
+                SyncStatus.Finished(false, "Erreur inattendue (${e.javaClass.simpleName})")
+            }
+            result.also { _status.value = it }
+        }
+    }
+
+    /**
+     * Étape 17 : synchronise et attend le résultat (rejoint celle en cours s'il y en a une).
+     * En cas d'échec, l'ancien cache reste en place : seul le rapport de synchronisation change.
+     */
+    suspend fun refresh(): SyncStatus.Finished {
+        start()
+        return job?.await() ?: SyncStatus.Finished(false, "Synchronisation arrêtée")
     }
 
     /** Après un changement de langues, le cache ne correspond plus : on le vide. */
     fun clearCache() {
-        scope.launch { store.clearAll() }
+        val running = job
+        job = null
+        scope.launch {
+            running?.cancelAndJoin()
+            m3u.cancel()
+            store.clearAll()
+            _status.value = SyncStatus.Idle
+        }
     }
 
     private suspend fun run(): SyncStatus.Finished {
@@ -86,7 +122,11 @@ class CatalogSync<T>(
             return SyncStatus.Finished(false, message)
         }
 
-        val account = accountStore.load() ?: return SyncStatus.Finished(false, "Aucun compte enregistré")
+        val account: XtreamAccount = when (val stored = accountStore.loadAccount()) {
+            null -> return SyncStatus.Finished(false, "Aucun compte enregistré")
+            is M3uAccount -> return m3u.runFor(stored, _status)
+            is XtreamAccount -> stored
+        }
 
         val categoriesStart = SystemClock.elapsedRealtime()
         val categoriesResult = fetchCategories(account)

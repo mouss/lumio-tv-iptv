@@ -143,4 +143,89 @@ class LanguageDetectorTest {
         assertLanguage(OTHER, "SRS - INDIA")
         assertLanguage(OTHER, "SRS -  SOMALIA TURKISH SERIES [SO]")
     }
+
+    /** Étape 18 : vrais groupes du compte M3U de Moussa (décembre 2026). */
+    @Test
+    fun quebecGroups_areFrench() {
+        assertLanguage("FR", "CA ◉ QUEBECOISE")
+        assertLanguage("FR", "CA ✪ QUEBEC DOCUMENTAIRE")
+        assertLanguage("FR", "CA ✪ QUEBEC FILMS")
+        assertLanguage("FR", "CA ✪ QUEBEC NOËL")
+        assertLanguage("FR", "CA ✪ QUEBEC SPECTACLES")
+        assertLanguage("FR", "CA ❖ QUEBEC")
+        // Accents, minuscules, autres formes de préfixe.
+        assertLanguage("FR", "CA ◉ Québécois")
+        assertLanguage("FR", "|CA| QUÉBEC SPORTS")
+        assertLanguage("FR", "[CA] Québécoises")
+        assertLanguage("FR", "CA: TVA Québec")
+    }
+
+    @Test
+    fun otherCanadianGroups_stayOutOfFrench() {
+        assertLanguage(OTHER, "CA ❖ CBC PPV")
+        assertLanguage(OTHER, "CA ❖ DAZN")
+        assertLanguage(OTHER, "CA ❖ ENTERTAINMENT")
+        assertLanguage(OTHER, "CA ❖ GENERAL")
+        assertLanguage(OTHER, "CA ❖ KIDS")
+        assertLanguage(OTHER, "CA ❖ MUSIC")
+        assertLanguage(OTHER, "CA ❖ PLUTO TV")
+        assertLanguage(OTHER, "CA ❖ PRIME PPV")
+        assertLanguage(OTHER, "CA ❖ SPORTS")
+        assertLanguage(OTHER, "CA ❖ SPORTSNET +")
+        assertLanguage(OTHER, "CA ❖ TSN+")
+        // Hors règle (le plan ne range en FR que les groupes qui parlent du Québec).
+        assertLanguage(OTHER, "CA ◉ TÉLÉRÉALITÉS ET VARIÉTÉS")
+        // Préfixe CAR (Caraïbes) et mots qui contiennent seulement « QUEBEC ».
+        assertLanguage(OTHER, "CAR ❖  CARAÏBES")
+        assertLanguage(OTHER, "CAR ❖ CARIBBEAN")
+        assertLanguage(OTHER, "CAR ❖ QUEBEC")
+        assertLanguage(OTHER, "CA ❖ QUEBECTEL")
+        // Un code de langue en fin de nom reste prioritaire.
+        assertLanguage("EN", "CA ❖ QUEBEC HOCKEY [EN]")
+    }
+
+    /** Compte Xtream de Moussa : déjà détectés avant l'étape 18, ne doivent pas changer. */
+    @Test
+    fun xtreamCanadianCategories_unchanged() {
+        assertLanguage("FR", "|NA| CANADA FR")
+        assertLanguage("EN", "|AM| CANADA")
+        assertLanguage("EN", "|AM| CANADA DAZN PPV")
+        assertLanguage("FR", "SRS - QUEBEC SERIES [QC]")
+    }
+
+    /** Étape 19 : vrais groupes africains du compte M3U de Moussa (décembre 2026). */
+    @Test
+    fun frenchAfricaGroups_areFrench() {
+        assertLanguage("FR", "AF ❖ SENEGAL")
+        assertLanguage("FR", "AF ❖ MALI")
+        assertLanguage("FR", "AF ❖ COTE D IVOIRE")
+        assertLanguage("FR", "AF ❖ CAMEROON")
+        assertLanguage("FR", "AF ❖ CONGO")
+        assertLanguage("FR", "AF ❖ GUINEE")
+        assertLanguage("FR", "AF ❖ CANAL+")
+        // Autres symboles, accents et pays prévus par le plan.
+        assertLanguage("FR", "AF ✪ Sénégal")
+        assertLanguage("FR", "AF ◉ BÉNIN")
+        assertLanguage("FR", "AF ❖ TOGO")
+        assertLanguage("FR", "AF ❖ BURKINA FASO")
+        assertLanguage("FR", "AF ❖ NIGER")
+        assertLanguage("FR", "|AF| GUINEE")
+    }
+
+    @Test
+    fun otherAfricaGroups_stayOutOfFrench() {
+        for (name in listOf(
+            "AF ✪ AFRICA", "AF ✪ NOLLYWOOD", "AF ✪ SOUTH AFRICA", "AF ❖ DSTV", "AF ❖ GENERAL",
+            "AF ❖ GHANA", "AF ❖ KENYA", "AF ❖ KIDS", "AF ❖ MOVIES", "AF ❖ MUSIC", "AF ❖ NEW WORLD SPORT",
+            "AF ❖ NIGERIA", "AF ❖ OTHERS AFRICA", "AF ❖ RELIGIOUS", "AF ❖ SOMALIA", "AF ❖ SUPER SPORTS",
+            "AF ❖ UGANDA", "AF ❖ ZAMBIA", "AF ❖ ZIMBABWE",
+        )) {
+            assert(LanguageDetector.detect(name) != "FR") { "« $name » ne doit pas être FR" }
+        }
+        // Le préfixe d'un autre continent n'est pas concerné.
+        assertLanguage(OTHER, "CAR ❖ SENEGAL")
+        // Xtream : inchangé.
+        assertLanguage("EN", "|AF| NIGERIA")
+        assertLanguage("FR", "|AF| SENEGAL")
+    }
 }

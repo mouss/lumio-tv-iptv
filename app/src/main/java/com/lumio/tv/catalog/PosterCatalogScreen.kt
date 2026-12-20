@@ -25,6 +25,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
@@ -52,6 +53,7 @@ import androidx.tv.material3.Surface
 import androidx.tv.material3.Text
 import coil.compose.AsyncImage
 import com.lumio.tv.data.SyncStateEntity
+import com.lumio.tv.favorites.FAVORITES_CATEGORY_ID
 import com.lumio.tv.live.SyncStatus
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
@@ -102,6 +104,12 @@ fun <T> PosterCatalogScreen(
     sync: CatalogSync<*>,
     ui: PosterCatalogUiState,
     onOpen: (T, categoryName: String) -> Unit,
+    /** Favoris de cet espace : catégorie « ★ Favoris » en tête, absente s'il n'y en a pas. */
+    favorites: List<PosterItem<T>> = emptyList(),
+    /** Identifiants des affiches en favoris (étoile sur l'affiche). */
+    favoriteIds: Set<Long> = emptySet(),
+    /** Appui long sur une affiche : ajout ou retrait des favoris. */
+    onLongPress: (T, categoryName: String) -> Unit = { _, _ -> },
 ) {
     remember { ui.acceptCategoryFocus = false }
     LaunchedEffect(Unit) {
@@ -119,8 +127,25 @@ fun <T> PosterCatalogScreen(
         if (categories?.isEmpty() == true && loadedState.value == null && status !is SyncStatus.Running) sync.start()
     }
 
-    val categoryId = ui.selectedCategoryId?.takeIf { id -> categories?.any { it.id == id } == true }
-        ?: categories?.firstOrNull()?.id
+    // « Favoris » en tête de liste dès qu'un contenu y est.
+    val shownCategories = categories?.let { list ->
+        if (favorites.isEmpty()) list else listOf(CatalogCategory(FAVORITES_CATEGORY_ID, "★ Favoris", favorites.size)) + list
+    }
+    val categoryId = ui.selectedCategoryId?.takeIf { id -> shownCategories?.any { it.id == id } == true }
+        ?: shownCategories?.firstOrNull()?.id
+    // La catégorie affichée est retenue : l'arrivée de « Favoris » en tête ne la change pas.
+    LaunchedEffect(categoryId) {
+        if (ui.selectedCategoryId == null && categoryId != null) ui.selectedCategoryId = categoryId
+    }
+    // Dernier favori retiré depuis « Favoris » : la catégorie disparaît, le focus va sur la première catégorie.
+    var categoryRefocus by remember { mutableIntStateOf(0) }
+    LaunchedEffect(favorites.isEmpty()) {
+        if (favorites.isEmpty() && ui.selectedCategoryId == FAVORITES_CATEGORY_ID) {
+            ui.selectedCategoryId = categories?.firstOrNull()?.id
+            ui.lastItemId = null
+            categoryRefocus++
+        }
+    }
 
     Column(
         modifier = Modifier
@@ -145,19 +170,22 @@ fun <T> PosterCatalogScreen(
             }
         }
 
-        val list = categories
+        val list = shownCategories
         when {
             list == null -> Unit
             list.isEmpty() -> EmptyState(status, syncState?.value, texts, onRetry = sync::start)
             else -> Row(horizontalArrangement = Arrangement.spacedBy(32.dp)) {
-                CategoryList(list, categoryId, ui, Modifier.width(340.dp).fillMaxHeight())
+                CategoryList(list, categoryId, ui, categoryRefocus, Modifier.width(340.dp).fillMaxHeight())
                 if (categoryId != null) {
                     val categoryName = list.firstOrNull { it.id == categoryId }?.name.orEmpty()
                     PosterGrid(
                         itemsFlow = itemsFlow,
+                        favorites = favorites,
                         categoryId = categoryId,
                         ui = ui,
                         onOpen = { onOpen(it, categoryName) },
+                        favoriteIds = favoriteIds,
+                        onLongPress = { onLongPress(it, categoryName) },
                         modifier = Modifier.weight(1f).fillMaxHeight(),
                     )
                 }
@@ -168,7 +196,8 @@ fun <T> PosterCatalogScreen(
 
 private fun statusLabel(state: SyncStateEntity?, status: SyncStatus, itemsLabel: String): String = when {
     status is SyncStatus.Running ->
-        if (status.total == 0) "Synchronisation…" else "Synchronisation… ${status.done} / ${status.total} catégories"
+        if (status.label != null) status.label
+        else if (status.total == 0) "Synchronisation…" else "Synchronisation… ${status.done} / ${status.total} catégories"
     status is SyncStatus.Finished && !status.success -> "Échec : ${status.message}"
     state == null -> ""
     else -> {
@@ -202,7 +231,13 @@ private fun EmptyState(status: SyncStatus, state: SyncStateEntity?, texts: Catal
 }
 
 @Composable
-private fun CategoryList(categories: List<CatalogCategory>, selectedId: String?, ui: PosterCatalogUiState, modifier: Modifier) {
+private fun CategoryList(
+    categories: List<CatalogCategory>,
+    selectedId: String?,
+    ui: PosterCatalogUiState,
+    refocus: Int,
+    modifier: Modifier,
+) {
     val focusManager = LocalFocusManager.current
     val restoreFocus = remember { FocusRequester() }
     LazyColumn(
@@ -242,9 +277,16 @@ private fun CategoryList(categories: List<CatalogCategory>, selectedId: String?,
             }
         }
     }
+    // « Favoris » vient d'apparaître en tête alors que la liste était en haut : on la montre.
+    val firstId = categories.firstOrNull()?.id
+    LaunchedEffect(firstId) {
+        if (firstId == FAVORITES_CATEGORY_ID && ui.categoryListState.firstVisibleItemIndex <= 1) {
+            ui.categoryListState.scrollToItem(0)
+        }
+    }
     // À l'arrivée sur l'écran (sauf retour de la fiche), focus sur la catégorie sélectionnée.
-    LaunchedEffect(Unit) {
-        if (ui.lastItemId != null) return@LaunchedEffect
+    LaunchedEffect(refocus) {
+        if (refocus == 0 && ui.lastItemId != null) return@LaunchedEffect
         val index = categories.indexOfFirst { it.id == selectedId }.coerceAtLeast(0)
         if (ui.categoryListState.layoutInfo.visibleItemsInfo.none { it.index == index }) ui.categoryListState.scrollToItem(index)
         withFrameNanos { }
@@ -258,14 +300,23 @@ private fun CategoryList(categories: List<CatalogCategory>, selectedId: String?,
 @Composable
 private fun <T> PosterGrid(
     itemsFlow: (String) -> Flow<List<PosterItem<T>>>,
+    favorites: List<PosterItem<T>>,
     categoryId: String,
     ui: PosterCatalogUiState,
     onOpen: (T) -> Unit,
+    favoriteIds: Set<Long>,
+    onLongPress: (T) -> Unit,
     modifier: Modifier,
 ) {
-    val items by produceState<List<PosterItem<T>>?>(null, categoryId) { itemsFlow(categoryId).collect { value = it } }
+    val catalogItems by produceState<List<PosterItem<T>>?>(null, categoryId) {
+        if (categoryId != FAVORITES_CATEGORY_ID) itemsFlow(categoryId).collect { value = it }
+    }
+    val items = if (categoryId == FAVORITES_CATEGORY_ID) favorites else catalogItems
     val focusManager = LocalFocusManager.current
     val restoreFocus = remember { FocusRequester() }
+    // Affiche retirée depuis « Favoris » : le focus passe à celle qui prend sa place.
+    var pendingFocusIndex by remember { mutableStateOf<Int?>(null) }
+    val pendingFocus = remember { FocusRequester() }
 
     // Nouvelle catégorie : la grille repart du haut (sauf au retour de la fiche).
     var shownCategory by remember { mutableStateOf(categoryId) }
@@ -291,7 +342,7 @@ private fun <T> PosterGrid(
         verticalArrangement = Arrangement.spacedBy(18.dp),
         contentPadding = PaddingValues(10.dp),
     ) {
-        itemsIndexed(list, key = { _, item -> item.id }) { _, item ->
+        itemsIndexed(list, key = { _, item -> item.id }) { index, item ->
             PosterCard(
                 name = item.name,
                 posterUrl = item.posterUrl,
@@ -299,9 +350,23 @@ private fun <T> PosterGrid(
                     ui.lastItemId = item.id
                     onOpen(item.value)
                 },
-                modifier = if (item.id == ui.lastItemId) Modifier.focusRequester(restoreFocus) else Modifier,
+                onLongClick = {
+                    if (categoryId == FAVORITES_CATEGORY_ID) pendingFocusIndex = index
+                    onLongPress(item.value)
+                },
+                favorite = item.id in favoriteIds,
+                modifier = Modifier
+                    .then(if (item.id == ui.lastItemId) Modifier.focusRequester(restoreFocus) else Modifier)
+                    .then(if (index == pendingFocusIndex?.coerceAtMost(list.lastIndex)) Modifier.focusRequester(pendingFocus) else Modifier),
             )
         }
+    }
+
+    LaunchedEffect(list.size) {
+        if (pendingFocusIndex == null) return@LaunchedEffect
+        withFrameNanos { }
+        runCatching { pendingFocus.requestFocus() }
+        pendingFocusIndex = null
     }
 
     // Retour de la fiche : focus sur l'affiche ouverte.
@@ -322,11 +387,19 @@ private fun <T> PosterGrid(
 }
 
 @Composable
-private fun PosterCard(name: String, posterUrl: String?, onClick: () -> Unit, modifier: Modifier) {
+private fun PosterCard(
+    name: String,
+    posterUrl: String?,
+    onClick: () -> Unit,
+    modifier: Modifier,
+    onLongClick: (() -> Unit)? = null,
+    favorite: Boolean = false,
+) {
     val shape = RoundedCornerShape(10.dp)
     Column(modifier = modifier, verticalArrangement = Arrangement.spacedBy(6.dp)) {
         Surface(
             onClick = onClick,
+            onLongClick = onLongClick,
             modifier = Modifier.fillMaxWidth().aspectRatio(2f / 3f),
             shape = ClickableSurfaceDefaults.shape(shape),
             colors = ClickableSurfaceDefaults.colors(containerColor = RowBackground, focusedContainerColor = RowBackground),
@@ -349,6 +422,18 @@ private fun PosterCard(name: String, posterUrl: String?, onClick: () -> Unit, mo
                         contentDescription = null,
                         contentScale = ContentScale.Crop,
                         modifier = Modifier.fillMaxSize().clip(shape),
+                    )
+                }
+                if (favorite) {
+                    Text(
+                        "★",
+                        color = Accent,
+                        fontSize = 26.sp,
+                        modifier = Modifier
+                            .align(Alignment.TopEnd)
+                            .padding(6.dp)
+                            .background(Color(0xCC101424), RoundedCornerShape(8.dp))
+                            .padding(horizontal = 6.dp),
                     )
                 }
             }

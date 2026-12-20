@@ -3,6 +3,12 @@ package com.lumio.tv.home
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
@@ -27,14 +33,23 @@ import androidx.tv.material3.Button
 import androidx.tv.material3.ClickableSurfaceDefaults
 import androidx.tv.material3.Surface
 import androidx.tv.material3.Text
+import com.lumio.tv.data.PlaybackPositionEntity
+import com.lumio.tv.resume.ContinueRow
 
 const val SPACE_LIVE = "live"
 const val SPACE_MOVIES = "movies"
 const val SPACE_SERIES = "series"
+/** Retour depuis une carte de « Continuer ». */
+const val SPACE_CONTINUE = "continue"
+/** Espace « Favoris » (quatrième tuile). */
+const val SPACE_FAVORITES = "favorites"
 
 private val Accent = Color(0xFFFFB32E)
 private val Muted = Color(0xFFB0B8CC)
 private val Tile = Color(0xFF1E2A4A)
+/** Quatre tuiles sur la largeur de l'écran (960 dp sur la Mi Box). */
+private val TILE_WIDTH = 200.dp
+private val TILES_WIDTH = TILE_WIDTH * 4 + 24.dp * 3
 
 /**
  * Accueil : trois espaces (Direct, Films, Séries),
@@ -45,9 +60,17 @@ fun HomeScreen(
     accountLabel: String?,
     languagesLabel: String,
     focusedSpace: String,
+    /** Films et épisodes commencés ; rangée masquée si vide. */
+    continueItems: List<PlaybackPositionEntity>,
+    /** Carte de « Continuer » d'où l'on revient. */
+    continueFocusKey: String?,
+    onContinue: (PlaybackPositionEntity) -> Unit,
+    onFavorites: () -> Unit,
+    onSearch: () -> Unit,
     onLive: () -> Unit,
     onMovies: () -> Unit,
     onSeries: () -> Unit,
+    onAccount: () -> Unit,
     onLanguages: () -> Unit,
     onDiagnostic: () -> Unit,
     onTestPlayback: () -> Unit,
@@ -55,25 +78,43 @@ fun HomeScreen(
     val liveFocus = remember { FocusRequester() }
     val moviesFocus = remember { FocusRequester() }
     val seriesFocus = remember { FocusRequester() }
+    val continueFocus = remember { FocusRequester() }
+    val favoritesFocus = remember { FocusRequester() }
+    val hasContinue = continueItems.isNotEmpty()
+    val compact = hasContinue
 
     Column(
         modifier = Modifier
             .fillMaxSize()
-            .background(Color(0xFF101424)),
-        verticalArrangement = Arrangement.spacedBy(36.dp, Alignment.CenterVertically),
+            .background(Color(0xFF101424))
+            // Avec les deux rangées, l'accueil dépasse l'écran : il défile avec le focus.
+            .verticalScroll(rememberScrollState())
+            .padding(vertical = if (compact) 24.dp else 0.dp),
+        // Avec une rangée, tout se resserre pour tenir sur l'écran.
+        verticalArrangement = Arrangement.spacedBy(if (compact) 18.dp else 36.dp, Alignment.CenterVertically),
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
-        Text(text = "Lumio TV", color = Color.White, fontSize = 56.sp, fontWeight = FontWeight.Bold)
-        Row(horizontalArrangement = Arrangement.spacedBy(32.dp)) {
+        if (!compact) Spacer(Modifier.height(80.dp))
+        Text(text = "Lumio TV", color = Color.White, fontSize = if (compact) 40.sp else 56.sp, fontWeight = FontWeight.Bold)
+
+        Row(horizontalArrangement = Arrangement.spacedBy(24.dp)) {
             SpaceTile("Direct", "Chaînes en direct", enabled = true, onClick = onLive, modifier = Modifier.focusRequester(liveFocus))
             SpaceTile("Films", "Films à la demande", enabled = true, onClick = onMovies, modifier = Modifier.focusRequester(moviesFocus))
             SpaceTile("Séries", "Séries et épisodes", enabled = true, onClick = onSeries, modifier = Modifier.focusRequester(seriesFocus))
+            SpaceTile("Favoris", "Tous tes raccourcis", enabled = true, onClick = onFavorites, modifier = Modifier.focusRequester(favoritesFocus))
+        }
+        if (hasContinue) {
+            Box(Modifier.width(TILES_WIDTH)) {
+                ContinueRow(continueItems, continueFocusKey, continueFocus, onContinue)
+            }
         }
         Column(horizontalAlignment = Alignment.CenterHorizontally) {
             Text(text = accountLabel ?: " ", color = Muted, fontSize = 18.sp)
             Text(text = languagesLabel, color = Muted, fontSize = 18.sp)
         }
         Row(horizontalArrangement = Arrangement.spacedBy(24.dp)) {
+            Button(onClick = onSearch) { Text(text = "Rechercher", fontSize = 18.sp) }
+            Button(onClick = onAccount) { Text(text = "Comptes", fontSize = 18.sp) }
             Button(onClick = onLanguages) { Text(text = "Mes langues", fontSize = 18.sp) }
             Button(onClick = onDiagnostic) { Text(text = "Diagnostic", fontSize = 18.sp) }
             Button(onClick = onTestPlayback) { Text(text = "Test lecture", fontSize = 18.sp) }
@@ -86,11 +127,13 @@ fun HomeScreen(
     LaunchedEffect(Unit) {
         withFrameNanos { }
         focusManager.clearFocus(force = true)
-        when (focusedSpace) {
-            SPACE_MOVIES -> moviesFocus
-            SPACE_SERIES -> seriesFocus
+        when {
+            focusedSpace == SPACE_CONTINUE && hasContinue -> continueFocus
+            focusedSpace == SPACE_FAVORITES -> favoritesFocus
+            focusedSpace == SPACE_MOVIES -> moviesFocus
+            focusedSpace == SPACE_SERIES -> seriesFocus
             else -> liveFocus
-        }.requestFocus()
+        }.let { runCatching { it.requestFocus() } }
     }
 }
 
@@ -100,7 +143,7 @@ private fun SpaceTile(title: String, subtitle: String, enabled: Boolean, onClick
     Surface(
         onClick = onClick,
         enabled = enabled,
-        modifier = modifier.size(width = 260.dp, height = 160.dp),
+        modifier = modifier.size(width = TILE_WIDTH, height = 160.dp),
         shape = ClickableSurfaceDefaults.shape(shape),
         colors = ClickableSurfaceDefaults.colors(
             containerColor = Tile,

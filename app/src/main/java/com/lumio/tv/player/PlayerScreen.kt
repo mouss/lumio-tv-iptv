@@ -74,6 +74,8 @@ private val Accent = Color(0xFFFFB32E)
 @Composable
 fun PlayerScreen(
     url: String,
+    /** Position de départ (reprise de lecture), lue à chaque nouveau flux. */
+    startPositionMs: Long = 0,
     /** Touches traitées avant celles du lecteur (zapping, avance rapide) ; renvoie true si consommée. */
     onKey: (KeyEvent, Player) -> Boolean = { _, _ -> false },
     /** OK met en pause / reprend (vidéo de test). Faux pour le Direct, où OK affiche le bandeau. */
@@ -116,7 +118,7 @@ fun PlayerScreen(
             .build()
         error = null
         isLoading = true
-        player.setMediaItem(MediaItem.fromUri(url))
+        player.setMediaItem(MediaItem.fromUri(url), startPositionMs.coerceAtLeast(0))
         player.prepare()
         player.play()
     }

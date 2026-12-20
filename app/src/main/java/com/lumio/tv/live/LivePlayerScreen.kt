@@ -33,13 +33,11 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.tv.material3.Text
 import coil.compose.AsyncImage
-import com.lumio.tv.account.XtreamAccount
 import com.lumio.tv.data.ChannelEntity
 import com.lumio.tv.epg.EpgRepository
 import com.lumio.tv.epg.EpgSummary
 import com.lumio.tv.epg.rememberEpgState
 import com.lumio.tv.player.PlayerScreen
-import com.lumio.tv.xtream.XtreamUrls
 import kotlinx.coroutines.delay
 
 private val Accent = Color(0xFFFFB32E)
@@ -55,7 +53,8 @@ private const val BANNER_VISIBLE_MS = 4_000L
  */
 @Composable
 fun LivePlayerScreen(
-    account: XtreamAccount,
+    /** URL jouable d'une chaîne (Xtream ou M3U). Elle contient les identifiants : jamais journalisée. */
+    urlFor: (ChannelEntity) -> String,
     channels: List<ChannelEntity>,
     startIndex: Int,
     categoryName: String,
@@ -103,7 +102,7 @@ fun LivePlayerScreen(
         bannerVisible = false
     }
 
-    val url = remember(playingIndex) { XtreamUrls.live(account, channels[playingIndex].streamId) }
+    val url = remember(playingIndex) { urlFor(channels[playingIndex]) }
 
     PlayerScreen(
         url = url,

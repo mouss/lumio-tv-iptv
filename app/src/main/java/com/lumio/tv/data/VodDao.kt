@@ -16,6 +16,19 @@ abstract class VodDao {
     @Query("SELECT * FROM movies WHERE categoryId = :categoryId ORDER BY position")
     abstract fun movies(categoryId: String): Flow<List<MovieEntity>>
 
+    /** Recherche : tous les films, dans l'ordre des catégories puis du serveur. */
+    @Query(
+        "SELECT m.categoryId, m.streamId AS id, m.name, m.posterUrl AS imageUrl FROM movies m " +
+            "JOIN vod_categories k ON k.id = m.categoryId ORDER BY k.position, m.position",
+    )
+    abstract suspend fun searchRows(): List<SearchRow>
+
+    @Query("SELECT * FROM movies WHERE categoryId = :categoryId AND streamId = :streamId")
+    abstract suspend fun movie(categoryId: String, streamId: Long): MovieEntity?
+
+    @Query("SELECT * FROM vod_categories")
+    abstract suspend fun categoryList(): List<VodCategoryEntity>
+
     @Query("SELECT * FROM sync_state WHERE id = 1") // SYNC_ID_VOD
     abstract fun syncState(): Flow<SyncStateEntity?>
 

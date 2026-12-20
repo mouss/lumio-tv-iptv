@@ -29,6 +29,11 @@ data class ChannelEntity(
     val number: Int,
     /** Ordre du serveur dans la catégorie. */
     val position: Int,
+    /**
+     * Compte M3U : URL du flux, identifiants remplacés par des marqueurs (voir M3uCredentials).
+     * Null pour un compte Xtream, dont l'URL est construite à partir de [streamId].
+     */
+    val streamUrl: String? = null,
 )
 
 const val SCOPE_LIVE = "live"
@@ -50,6 +55,10 @@ data class SyncStateEntity(
     val channelCount: Int,
     /** Langues synchronisées, ex. « EN, FR ». */
     val languages: String,
+    /** Compte M3U : taille du fichier lu, en octets. */
+    val fileBytes: Long? = null,
+    /** Compte M3U : nombre d'entrées lues dans le fichier (toutes langues et tous types). */
+    val entriesRead: Int? = null,
 )
 
 /**

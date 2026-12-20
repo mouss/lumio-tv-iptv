@@ -8,14 +8,19 @@ Tout se pilote à la télécommande (D-pad, OK, Retour), avec un focus toujours 
 
 | Espace | Ce qui existe |
 |---|---|
-| **Compte** | Compte Xtream (serveur, identifiant, mot de passe), vérifié auprès du serveur et **chiffré sur la box** (Android Keystore). |
-| **Langues** | Langue de chaque catégorie déduite de son nom (`|FR|`, `|EU| FRANCE …`, `VOD - … [FR]`, `SRS - … [QC]`…). Seules les catégories des langues cochées sont téléchargées et gardées. |
+| **Comptes** | Compte **Xtream** (serveur, identifiant, mot de passe) ou **lien M3U**, vérifié auprès du serveur et **chiffré sur la box** (Android Keystore). **Plusieurs comptes** : chacun a son cache, ses langues, ses favoris et ses reprises ; on passe de l'un à l'autre depuis « Comptes ». |
+| **Langues** | Langue de chaque catégorie déduite de son nom (`|FR|`, `|EU| FRANCE …`, `VOD - … [FR]`, `SRS - … [QC]`…). Les groupes québécois (`CA ◉ QUEBECOISE`…) et d'Afrique francophone (`AF ❖ SENEGAL`, Mali, Côte d'Ivoire…) comptent en français. Seules les catégories des langues cochées sont téléchargées et gardées. |
+| **M3U** | Lien M3U lu **en flux** (jamais d'un seul bloc en mémoire) : chaînes, films et séries (épisodes regroupés par saison), mêmes écrans que pour Xtream. |
 | **Direct** | Catégories et chaînes avec logos, cache local (affichage sans réseau), zapping haut / bas en boucle, bandeau numéro / logo / nom, EPG « en cours / ensuite » demandé chaîne par chaîne (jamais `xmltv.php`). |
 | **Films** | Grille d'affiches, fiche (résumé, durée, année, note), lecture avec avance / recul de 10 s. |
 | **Séries** | Fiche avec saisons et épisodes, lecture, « Épisode suivant » à la fin d'un épisode. |
+| **Reprise** | Position enregistrée pendant la lecture, « Reprendre à … / Recommencer » à l'ouverture, rangée **Continuer** sur l'accueil. |
+| **Favoris** | Appui long sur OK pour ajouter une chaîne, un film ou une série ; onglet Favoris dans Direct, Films et Séries, et espace **Favoris** sur l'accueil avec tous les raccourcis. |
+| **Recherche** | Recherche par nom (sans accents ni majuscules) dans Direct, Films et Séries, résultats en trois colonnes. |
+| **Rafraîchissement** | Catalogue remis à jour une fois par jour en arrière-plan (WorkManager) et au lancement si le cache a plus de 24 h ou si la dernière synchronisation a échoué. |
 | **Lecture** | Media3 / ExoPlayer, panneau **son et sous-titres** (langue retenue d'une lecture à l'autre, sous-titres désactivés par défaut). |
 | **MX Player** | Bouton de secours sur les films et épisodes. MX Player reçoit une adresse locale (`127.0.0.1`) sans identifiants : Lumio TV relaie le flux. |
-| **Diagnostic** | Dernières synchronisations (Direct, Films, Séries), volumes chargés, durée, liste des requêtes faites, EPG de la session. |
+| **Diagnostic** | Dernières synchronisations (Direct, Films, Séries), volumes chargés, durée, liste des requêtes faites, EPG de la session, rafraîchissements automatiques, comptes présents sur la box. |
 
 Quelques chiffres mesurés sur une Mi Box 4 (Android 9), abonnement réel, langues FR + EN :
 
@@ -28,7 +33,8 @@ Quelques chiffres mesurés sur une Mi Box 4 (Android 9), abonnement réel, langu
 
 - Kotlin 2.0, **Jetpack Compose for TV** (`androidx.tv:tv-material`)
 - **Media3 / ExoPlayer** (lecture HLS et `.ts`)
-- **Room** (cache local) avec KSP
+- **Room** (cache local et données de l'utilisateur, une base par compte) avec KSP
+- **WorkManager** (rafraîchissement quotidien)
 - **Coil** (logos et affiches redimensionnés à la taille d'affichage)
 - Coroutines, `HttpURLConnection` et `org.json` (pas de bibliothèque réseau)
 - `minSdk 28` (Android 9), `targetSdk 34`
@@ -66,11 +72,11 @@ LUMIO_BOX=192.168.1.40:5555 scripts/deploy
 ./gradlew test
 ```
 
-Tests unitaires sur la logique pure : détection de langue (avec de vrais noms de catégories du fournisseur), décodage et sélection de l'EPG, libellés des pistes audio et sous-titres.
+Tests unitaires sur la logique pure (57 tests) : détection de langue (avec de vrais noms de catégories des fournisseurs), lecture du M3U et regroupement des épisodes, EPG, libellés des pistes audio et sous-titres, reprise de lecture, favoris, recherche, libellés des comptes, âge du cache.
 
 ## Sécurité et vie privée
 
-- Les identifiants IPTV ne sont **jamais** dans le code, le dépôt, les tests ni les journaux (logcat compris) : ils sont saisis sur la box et chiffrés avec une clé du Keystore Android.
+- Les identifiants IPTV (et les liens M3U, qui les contiennent) ne sont **jamais** dans le code, le dépôt, les tests ni les journaux (logcat compris) : ils sont saisis sur la box et chiffrés avec une clé du Keystore Android. Les écrans n'affichent que le nom du serveur.
 - Les journaux de Media3 sont coupés (ils contiendraient l'URL du flux, qui porte les identifiants).
 - MX Player passe par un **relais local** : ni Android ni MX Player ne voient l'URL réelle.
 - `local.properties`, `.env`, les dossiers de build et les fichiers de travail de l'agent (`.claude/`) sont ignorés par git.
@@ -79,16 +85,21 @@ Tests unitaires sur la logique pure : détection de langue (avec de vrais noms d
 
 ```
 app/src/main/java/com/lumio/tv/
-├── account/      compte Xtream : écran, vérification, stockage chiffré
+├── account/      comptes Xtream et M3U : écrans, vérification, stockage chiffré, session par compte
 ├── language/     détection de langue, écran « Mes langues », choix enregistré
 ├── xtream/       client HTTP Xtream, appels player_api.php, URLs des flux
-├── data/         base Room : Direct, Films, Séries, rapports de synchronisation
+├── m3u/          lien M3U : lecture en flux, chaînes, films, séries et épisodes
+├── data/         bases Room : cache (Direct, Films, Séries) et données utilisateur
 ├── live/         Direct : synchronisation, écran, lecture avec zapping
 ├── epg/          EPG « en cours / ensuite » : logique, cache, affichage
 ├── catalog/      synchronisation et écran à affiches communs aux Films et Séries
 ├── vod/          Films : fiche, lecture, MX Player, relais local
 ├── series/       Séries : fiche, saisons, épisodes
 ├── player/       lecteur commun Media3, panneau son et sous-titres
+├── resume/       positions de lecture, « Reprendre », rangée Continuer
+├── favorites/    favoris et écran Favoris
+├── search/       index et écran de recherche
+├── refresh/      rafraîchissement automatique (WorkManager)
 ├── diagnostic/   écran Diagnostic
 └── home/         accueil (Direct, Films, Séries, réglages)
 ```
@@ -109,13 +120,15 @@ Le projet avance **une étape à la fois**, selon [`PLAN.md`](PLAN.md) (source d
 - [x] 8 · Films (Xtream) et secours MX Player
 - [x] 9 · Séries (Xtream)
 - [x] 10 · Pistes audio et sous-titres
-- [ ] 11 · M3U, chaînes en direct
-- [ ] 12 · M3U, films et séries
-- [ ] 13 · Reprise de lecture
-- [ ] 14 · Favoris
-- [ ] 15 · Recherche
-- [ ] 16 · Plusieurs comptes
-- [ ] 17 · Rafraîchissement automatique
+- [x] 11 · M3U, chaînes en direct
+- [x] 12 · M3U, films et séries
+- [x] 13 · Reprise de lecture
+- [x] 14 · Favoris
+- [x] 15 · Recherche
+- [x] 16 · Plusieurs comptes
+- [x] 17 · Rafraîchissement automatique
+- [x] 18 · Groupes québécois comptés en français
+- [x] 19 · Groupes d'Afrique francophone comptés en français
 
 ## Licence
 

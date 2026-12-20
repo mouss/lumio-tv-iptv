@@ -16,6 +16,20 @@ abstract class LiveDao {
     @Query("SELECT * FROM channels WHERE categoryId = :categoryId ORDER BY position")
     abstract fun channels(categoryId: String): Flow<List<ChannelEntity>>
 
+    /** Recherche : toutes les chaînes, dans l'ordre des catégories puis du serveur. */
+    @Query(
+        "SELECT c.categoryId, c.streamId AS id, c.name, c.logoUrl AS imageUrl FROM channels c " +
+            "JOIN categories k ON k.id = c.categoryId ORDER BY k.position, c.position",
+    )
+    abstract suspend fun searchRows(): List<SearchRow>
+
+    @Query("SELECT * FROM channels WHERE streamId IN (:ids)")
+    abstract suspend fun channelsByIds(ids: List<Long>): List<ChannelEntity>
+
+    /** Debug (Diagnostic, étape 17) : vieillit les trois synchronisations (Direct, Films, Séries). */
+    @Query("UPDATE sync_state SET startedAt = startedAt - :ms")
+    abstract suspend fun ageSyncStates(ms: Long)
+
     @Query("SELECT * FROM sync_state WHERE id = 0") // SYNC_ID_LIVE
     abstract fun syncState(): Flow<SyncStateEntity?>
 

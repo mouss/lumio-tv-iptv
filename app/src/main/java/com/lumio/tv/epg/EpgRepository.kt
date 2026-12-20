@@ -54,6 +54,7 @@ class EpgRepository(private val accountStore: AccountStore) {
     }
 
     suspend fun nowNext(channel: ChannelEntity): Result {
+        if (!hasEpg(channel)) return Result.Empty
         val nowSec = System.currentTimeMillis() / 1000
         val cached = mutex.withLock { cache[channel.streamId] }
         if (cached != null && isFresh(cached, nowSec)) {
@@ -82,6 +83,14 @@ class EpgRepository(private val accountStore: AccountStore) {
         return toResult(EpgLogic.nowNext(programmes, System.currentTimeMillis() / 1000))
     }
 
+    /** Compte changé : l'ancien compte et ses programmes sont oubliés. */
+    suspend fun reset() {
+        mutex.withLock {
+            account = null
+            cache.clear()
+        }
+    }
+
     private fun toResult(nowNext: EpgNowNext): Result =
         if (nowNext.isEmpty) Result.Empty else Result.Available(nowNext)
 
@@ -107,9 +116,12 @@ class EpgRepository(private val accountStore: AccountStore) {
         _requests.value = (listOf(entry) + _requests.value).take(MAX_LOG)
     }
 
-    private companion object {
-        const val CACHE_MS = 30 * 60 * 1000L
-        const val MAX_ENTRIES = 300
-        const val MAX_LOG = 100
+    companion object {
+        /** Seules les chaînes Xtream ont un EPG (`get_short_epg`) ; pas les chaînes d'un M3U. */
+        fun hasEpg(channel: ChannelEntity): Boolean = channel.streamUrl == null
+
+        private const val CACHE_MS = 30 * 60 * 1000L
+        private const val MAX_ENTRIES = 300
+        private const val MAX_LOG = 100
     }
 }

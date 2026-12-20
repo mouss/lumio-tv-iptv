@@ -7,6 +7,7 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -48,6 +49,7 @@ import androidx.tv.material3.Button
 import androidx.tv.material3.ClickableSurfaceDefaults
 import androidx.tv.material3.Surface
 import androidx.tv.material3.Text
+import com.lumio.tv.m3u.M3uHttp
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -61,16 +63,28 @@ private sealed interface AccountUiState {
     data object Idle : AccountUiState
     data object Checking : AccountUiState
     data class Failed(val message: String) : AccountUiState
-    data class Connected(val account: XtreamAccount) : AccountUiState
+    /** [message] : « Connecté, expire le … » ou « Lien M3U valide ». */
+    data class Connected(val message: String) : AccountUiState
 }
 
+private enum class AccountType { XTREAM, M3U }
+
 /**
- * Écran « Ajouter un compte » (Xtream). Les identifiants restent en mémoire
- * le temps de la saisie, puis sont enregistrés chiffrés si le serveur les accepte.
+ * Écran « Ajouter un compte » : Xtream (serveur, identifiant, mot de passe) ou lien M3U.
+ * Les identifiants restent en mémoire le temps de la saisie, puis sont enregistrés chiffrés
+ * si le serveur les accepte. Le compte s'ajoute aux autres (étape 16) ; « Continuer » le rend actif.
  */
 @Composable
-fun AccountScreen(store: AccountStore, onDone: () -> Unit) {
+fun AccountScreen(
+    /** Nombre de comptes déjà enregistrés (0 au premier lancement). */
+    existingCount: Int,
+    /** Enregistre le compte accepté par le serveur (appelé hors du fil principal). */
+    onSave: (Account) -> Unit,
+    onDone: () -> Unit,
+) {
     // Volontairement pas rememberSaveable : les identifiants ne doivent pas finir dans un Bundle.
+    var type by remember { mutableStateOf(AccountType.XTREAM) }
+    var m3uUrl by remember { mutableStateOf("") }
     var server by remember { mutableStateOf("") }
     var username by remember { mutableStateOf("") }
     var password by remember { mutableStateOf("") }
@@ -78,11 +92,32 @@ fun AccountScreen(store: AccountStore, onDone: () -> Unit) {
     val scope = rememberCoroutineScope()
 
     val serverFocus = remember { FocusRequester() }
+    val typeFocus = remember { FocusRequester() }
     val connectFocus = remember { FocusRequester() }
     val continueFocus = remember { FocusRequester() }
     val focusManager = LocalFocusManager.current
 
+    fun connectM3u() {
+        if (state == AccountUiState.Checking) return
+        val url = m3uUrl.trim()
+        if (url.isEmpty()) {
+            state = AccountUiState.Failed("Saisis le lien M3U")
+            return
+        }
+        state = AccountUiState.Checking
+        scope.launch {
+            val problem = M3uHttp.check(url)
+            state = if (problem == null) {
+                withContext(Dispatchers.IO) { onSave(M3uAccount(url)) }
+                AccountUiState.Connected("Lien M3U valide")
+            } else {
+                AccountUiState.Failed(problem)
+            }
+        }
+    }
+
     fun connect() {
+        if (type == AccountType.M3U) return connectM3u()
         if (state == AccountUiState.Checking) return
         if (server.isBlank() || username.isBlank() || password.isEmpty()) {
             state = AccountUiState.Failed("Remplis les trois champs")
@@ -92,8 +127,8 @@ fun AccountScreen(store: AccountStore, onDone: () -> Unit) {
         scope.launch {
             state = when (val result = XtreamAuth.check(server, username.trim(), password)) {
                 is AuthResult.Success -> {
-                    withContext(Dispatchers.IO) { store.save(result.account) }
-                    AccountUiState.Connected(result.account)
+                    withContext(Dispatchers.IO) { onSave(result.account) }
+                    AccountUiState.Connected("Connecté, ${result.account.expiryLabel()}")
                 }
                 AuthResult.Refused -> AccountUiState.Failed("Identifiants refusés")
                 AuthResult.Unreachable -> AccountUiState.Failed("Serveur injoignable")
@@ -117,13 +152,18 @@ fun AccountScreen(store: AccountStore, onDone: () -> Unit) {
             verticalArrangement = Arrangement.spacedBy(16.dp),
         ) {
             Text("Ajouter un compte", color = Color.White, fontSize = 36.sp, fontWeight = FontWeight.Bold)
-            Text("Xtream Codes", color = Muted, fontSize = 18.sp)
-            Spacer(Modifier.height(8.dp))
+            if (existingCount > 0) {
+                Text(
+                    "S'ajoute ${if (existingCount == 1) "au compte déjà enregistré" else "aux $existingCount comptes déjà enregistrés"}, avec ses propres langues, favoris et reprises",
+                    color = Muted,
+                    fontSize = 18.sp,
+                )
+            }
 
             val current = state
             if (current is AccountUiState.Connected) {
                 Text(
-                    text = "Connecté, ${current.account.expiryLabel()}",
+                    text = current.message,
                     color = Accent,
                     fontSize = 28.sp,
                     fontWeight = FontWeight.Bold,
@@ -137,6 +177,25 @@ fun AccountScreen(store: AccountStore, onDone: () -> Unit) {
                     continueFocus.requestFocus()
                 }
             } else {
+                TypeChoice(
+                    type = type,
+                    onChange = {
+                        type = it
+                        if (state is AccountUiState.Failed) state = AccountUiState.Idle
+                    },
+                    xtreamFocus = typeFocus,
+                )
+                Spacer(Modifier.height(4.dp))
+                if (type == AccountType.M3U) {
+                    FieldRow(
+                        label = "Lien M3U",
+                        placeholder = "http://serveur/get.php?username=…",
+                        value = m3uUrl,
+                        onValueChange = { m3uUrl = it },
+                        keyboardType = KeyboardType.Uri,
+                        rowFocus = remember { FocusRequester() },
+                    )
+                } else {
                 FieldRow(
                     label = "Serveur",
                     placeholder = "http://serveur:port",
@@ -162,6 +221,7 @@ fun AccountScreen(store: AccountStore, onDone: () -> Unit) {
                     isPassword = true,
                     rowFocus = remember { FocusRequester() },
                 )
+                }
                 Spacer(Modifier.height(8.dp))
                 Button(
                     onClick = ::connect,
@@ -176,7 +236,11 @@ fun AccountScreen(store: AccountStore, onDone: () -> Unit) {
                     is AccountUiState.Failed ->
                         Text(current.message, color = Accent, fontSize = 22.sp, fontWeight = FontWeight.Bold)
                     AccountUiState.Checking ->
-                        Text("Vérification auprès du serveur…", color = Muted, fontSize = 20.sp)
+                        Text(
+                            if (type == AccountType.M3U) "Vérification du lien…" else "Vérification auprès du serveur…",
+                            color = Muted,
+                            fontSize = 20.sp,
+                        )
                     else -> Unit
                 }
             }
@@ -186,7 +250,44 @@ fun AccountScreen(store: AccountStore, onDone: () -> Unit) {
     LaunchedEffect(Unit) {
         withFrameNanos { }
         focusManager.clearFocus(force = true)
-        serverFocus.requestFocus()
+        typeFocus.requestFocus()
+    }
+}
+
+/** Choix du type de compte : deux boutons, celui retenu est coché. */
+@Composable
+private fun TypeChoice(type: AccountType, onChange: (AccountType) -> Unit, xtreamFocus: FocusRequester) {
+    Row(horizontalArrangement = Arrangement.spacedBy(16.dp), verticalAlignment = Alignment.CenterVertically) {
+        Text("Type", color = Muted, fontSize = 18.sp)
+        TypeButton("Xtream Codes", type == AccountType.XTREAM, { onChange(AccountType.XTREAM) }, Modifier.focusRequester(xtreamFocus))
+        TypeButton("Lien M3U", type == AccountType.M3U, { onChange(AccountType.M3U) })
+    }
+}
+
+@Composable
+private fun TypeButton(label: String, checked: Boolean, onClick: () -> Unit, modifier: Modifier = Modifier) {
+    val shape = RoundedCornerShape(24.dp)
+    Surface(
+        onClick = onClick,
+        modifier = modifier,
+        shape = ClickableSurfaceDefaults.shape(shape),
+        colors = ClickableSurfaceDefaults.colors(
+            containerColor = if (checked) Accent else FieldBackground,
+            contentColor = if (checked) Background else Color.White,
+            focusedContainerColor = if (checked) Accent else FieldBackground,
+            focusedContentColor = if (checked) Background else Color.White,
+        ),
+        border = ClickableSurfaceDefaults.border(
+            focusedBorder = Border(BorderStroke(3.dp, Color.White), shape = shape),
+        ),
+        scale = ClickableSurfaceDefaults.scale(focusedScale = 1.05f),
+    ) {
+        Text(
+            (if (checked) "✓ " else "") + label,
+            fontSize = 20.sp,
+            fontWeight = if (checked) FontWeight.Bold else FontWeight.Normal,
+            modifier = Modifier.padding(horizontal = 22.dp, vertical = 10.dp),
+        )
     }
 }
 

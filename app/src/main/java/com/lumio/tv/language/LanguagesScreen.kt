@@ -43,6 +43,11 @@ import androidx.tv.material3.ClickableSurfaceDefaults
 import androidx.tv.material3.Surface
 import androidx.tv.material3.Text
 import com.lumio.tv.account.AccountStore
+import com.lumio.tv.account.M3uAccount
+import com.lumio.tv.account.XtreamAccount
+import com.lumio.tv.live.formatBytes
+import com.lumio.tv.m3u.M3uLive
+import com.lumio.tv.m3u.M3uOutcome
 import com.lumio.tv.xtream.ApiResult
 import com.lumio.tv.xtream.XtreamApi
 import kotlinx.coroutines.Dispatchers
@@ -79,14 +84,28 @@ fun LanguagesScreen(
     var selected by remember { mutableStateOf(languagePrefs.selected()) }
     var warning by remember { mutableStateOf<String?>(null) }
     var attempt by remember { mutableIntStateOf(0) }
+    // Lecture d'un M3U : quantité déjà lue (« 12,4 Mo »).
+    var progress by remember { mutableStateOf<String?>(null) }
     val scope = rememberCoroutineScope()
 
     LaunchedEffect(attempt) {
         state = LoadState.Loading
-        val account = withContext(Dispatchers.IO) { accountStore.load() }
-        if (account == null) {
-            state = LoadState.Failed("Aucun compte enregistré")
-            return@LaunchedEffect
+        progress = null
+        val account = when (val stored = withContext(Dispatchers.IO) { accountStore.loadAccount() }) {
+            null -> {
+                state = LoadState.Failed("Aucun compte enregistré")
+                return@LaunchedEffect
+            }
+            is M3uAccount -> {
+                // Le fichier est lu en entier pour connaître ses groupes ; seuls leurs noms restent en mémoire.
+                state = LoadState.Loading
+                state = when (val result = M3uLive.scanLiveGroups(stored) { bytes -> progress = formatBytes(bytes) }) {
+                    is M3uOutcome.Ok -> LoadState.Loaded(countByLanguage(result.value))
+                    is M3uOutcome.Failed -> LoadState.Failed(result.message)
+                }
+                return@LaunchedEffect
+            }
+            is XtreamAccount -> stored
         }
         state = when (val result = XtreamApi.liveCategories(account)) {
             is ApiResult.Success -> LoadState.Loaded(countByLanguage(result.value.map { it.name }))
@@ -150,7 +169,7 @@ fun LanguagesScreen(
         Box(modifier = Modifier.weight(1f).fillMaxHeight()) {
             when (val current = state) {
                 LoadState.Loading -> Text(
-                    "Chargement des catégories…",
+                    progress?.let { "Lecture du fichier M3U… $it" } ?: "Chargement des catégories…",
                     color = Muted,
                     fontSize = 22.sp,
                     modifier = Modifier.align(Alignment.Center),

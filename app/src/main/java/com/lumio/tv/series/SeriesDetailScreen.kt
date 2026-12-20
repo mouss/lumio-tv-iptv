@@ -20,6 +20,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
@@ -45,9 +46,18 @@ import androidx.tv.material3.ClickableSurfaceDefaults
 import androidx.tv.material3.Surface
 import androidx.tv.material3.Text
 import coil.compose.AsyncImage
+import com.lumio.tv.account.Account
 import com.lumio.tv.account.AccountStore
+import com.lumio.tv.account.M3uAccount
 import com.lumio.tv.account.XtreamAccount
+import com.lumio.tv.data.SeriesDao
 import com.lumio.tv.data.SeriesEntity
+import com.lumio.tv.data.PlaybackPositionEntity
+import com.lumio.tv.m3u.M3uCredentials
+import com.lumio.tv.resume.ResumeDialog
+import com.lumio.tv.resume.episodeKey
+import com.lumio.tv.resume.formatPosition
+import com.lumio.tv.resume.resumable
 import com.lumio.tv.vod.ExternalPlayer
 import com.lumio.tv.vod.LocalRelay
 import com.lumio.tv.vod.RelayService
@@ -78,28 +88,65 @@ private sealed interface InfoState {
 }
 
 /**
- * Fiche d'une série : `get_series_info` demandé à l'ouverture (jamais stocké),
- * saisons en haut, épisodes de la saison choisie en dessous.
+ * Fiche d'une série, saisons en haut, épisodes de la saison choisie en dessous.
+ * Xtream : `get_series_info` demandé à l'ouverture (jamais stocké).
+ * M3U : épisodes regroupés pendant la lecture du fichier et lus dans la base.
  */
 @Composable
 fun SeriesDetailScreen(
     series: SeriesEntity,
     accountStore: AccountStore,
+    seriesDao: SeriesDao,
     ui: SeriesDetailUiState,
-    /** Tous les épisodes dans l'ordre (saison puis numéro) et l'index de celui à lire. */
-    onPlay: (account: XtreamAccount, episodes: List<Episode>, index: Int) -> Unit,
+    /** Positions enregistrées des épisodes de cette série, par clé (voir episodeKey). */
+    positions: Map<String, PlaybackPositionEntity>,
+    isFavorite: Boolean,
+    onToggleFavorite: () -> Unit,
+    /**
+     * URL jouable d'un épisode, tous les épisodes dans l'ordre (saison puis numéro),
+     * l'index de celui à lire et la position de départ.
+     */
+    onPlay: (urlFor: (Episode) -> String, episodes: List<Episode>, index: Int, startPositionMs: Long) -> Unit,
 ) {
+    // Épisode commencé : choix « Reprendre » / « Depuis le début » avant la lecture.
+    var resumeChoice by remember { mutableStateOf<Pair<Episode, PlaybackPositionEntity>?>(null) }
+    var refocus by remember { mutableIntStateOf(0) }
     val context = LocalContext.current
     val mxPackage = remember { ExternalPlayer.mxPlayerPackage(context) }
-    val account by produceState<XtreamAccount?>(null) { value = withContext(Dispatchers.IO) { accountStore.load() } }
+    val account by produceState<Account?>(null) { value = withContext(Dispatchers.IO) { accountStore.loadAccount() } }
+    // URL jouable d'un épisode (contient les identifiants : jamais journalisée).
+    val urlFor: ((Episode) -> String)? = when (val a = account) {
+        is XtreamAccount -> { episode -> XtreamUrls.episode(a, episode.id, episode.containerExtension) }
+        is M3uAccount -> {
+            val credentials = remember(a) { M3uCredentials.of(a) }
+            val resolver: (Episode) -> String = { episode -> credentials.resolve(episode.streamUrl.orEmpty()) }
+            resolver
+        }
+        null -> null
+    }
     val info by produceState<InfoState>(InfoState.Loading, account) {
-        val acc = account ?: return@produceState
+        val acc = when (val a = account) {
+            null -> return@produceState
+            is M3uAccount -> {
+                value = InfoState.Loaded(m3uSeriesInfo(seriesDao, series))
+                return@produceState
+            }
+            is XtreamAccount -> a
+        }
         var result = XtreamApi.seriesInfo(acc, series.seriesId)
         if (result !is ApiResult.Success) result = XtreamApi.seriesInfo(acc, series.seriesId)
         value = (result as? ApiResult.Success)?.let { InfoState.Loaded(it.value) } ?: InfoState.Failed
     }
     val loaded = (info as? InfoState.Loaded)?.info
 
+    fun play(episode: Episode, startPositionMs: Long) {
+        val resolve = urlFor ?: return
+        val all = loaded?.seasons?.flatMap { it.second } ?: return
+        ui.lastEpisodeId = episode.id
+        onPlay(resolve, all, all.indexOf(episode), startPositionMs)
+    }
+
+    Box(Modifier.fillMaxSize()) {
     Row(
         modifier = Modifier
             .fillMaxSize()
@@ -133,6 +180,10 @@ fun SeriesDetailScreen(
                 loaded?.genre?.takeIf { it.isNotEmpty() },
             ).joinToString("  ·  ")
             if (meta.isNotEmpty()) Text(meta, color = Accent, fontSize = 18.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            // Haut depuis les saisons.
+            Button(onClick = onToggleFavorite) {
+                Text(if (isFavorite) "★ Retirer des favoris" else "☆ Ajouter aux favoris", fontSize = 16.sp)
+            }
 
             when (val state = info) {
                 InfoState.Loading -> Text("Chargement des saisons…", color = Muted, fontSize = 20.sp)
@@ -148,17 +199,22 @@ fun SeriesDetailScreen(
                             info = state.info,
                             seriesName = series.name,
                             ui = ui,
+                            positions = positions,
+                            refocus = refocus,
                             mxPackage = mxPackage,
                             onPlay = { episode ->
-                                val acc = account ?: return@Seasons
-                                val all = state.info.seasons.flatMap { it.second }
-                                ui.lastEpisodeId = episode.id
-                                onPlay(acc, all, all.indexOf(episode))
+                                val saved = positions[episodeKey(episode.id)]
+                                if (saved != null && saved.resumable) {
+                                    ui.lastEpisodeId = episode.id
+                                    resumeChoice = episode to saved
+                                } else {
+                                    play(episode, 0)
+                                }
                             },
                             onMx = { episode ->
-                                val acc = account ?: return@Seasons
+                                val resolve = urlFor ?: return@Seasons
                                 // MX Player reçoit une adresse locale sans identifiants ; Lumio TV relaie le flux.
-                                val localUrl = LocalRelay.publish(XtreamUrls.episode(acc, episode.id, episode.containerExtension), episode.containerExtension)
+                                val localUrl = LocalRelay.publish(resolve(episode), episode.containerExtension)
                                 RelayService.start(context)
                                 ExternalPlayer.openInMxPlayer(context, mxPackage ?: return@Seasons, localUrl, "${series.name} · ${episode.displayTitle(series.name)}")
                             },
@@ -168,6 +224,26 @@ fun SeriesDetailScreen(
             }
         }
     }
+    resumeChoice?.let { (episode, saved) ->
+        ResumeDialog(
+            title = "S${episode.season} E${episode.number} · ${episode.displayTitle(series.name)}",
+            positionMs = saved.positionMs,
+            durationMs = saved.durationMs,
+            onResume = {
+                resumeChoice = null
+                play(episode, saved.positionMs)
+            },
+            onRestart = {
+                resumeChoice = null
+                play(episode, 0)
+            },
+            onDismiss = {
+                resumeChoice = null
+                refocus++
+            },
+        )
+    }
+    }
 }
 
 @Composable
@@ -175,6 +251,9 @@ private fun Seasons(
     info: SeriesInfo,
     seriesName: String,
     ui: SeriesDetailUiState,
+    positions: Map<String, PlaybackPositionEntity>,
+    /** Incrémenté à la fermeture du choix de reprise : le focus revient sur l'épisode. */
+    refocus: Int,
     mxPackage: String?,
     onPlay: (Episode) -> Unit,
     onMx: (Episode) -> Unit,
@@ -250,6 +329,12 @@ private fun Seasons(
                     ) {
                         Text("E${episode.number}", color = Accent, fontSize = 18.sp, fontWeight = FontWeight.Bold, modifier = Modifier.width(52.dp))
                         Text(episode.displayTitle(seriesName), fontSize = 18.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+                        val saved = positions[episodeKey(episode.id)]
+                        when {
+                            saved == null -> {}
+                            saved.finished -> Text("Vu", color = Muted, fontSize = 16.sp)
+                            saved.resumable -> Text("Reprendre à ${formatPosition(saved.positionMs)}", color = Accent, fontSize = 16.sp)
+                        }
                         if (episode.durationLabel.isNotEmpty()) Text(episode.durationLabel, color = Muted, fontSize = 16.sp)
                     }
                 }
@@ -260,14 +345,40 @@ private fun Seasons(
         }
     }
 
-    // À l'ouverture et au retour de la lecture : focus sur le dernier épisode lu (sinon le premier).
-    LaunchedEffect(Unit) {
+    // À l'ouverture, au retour de la lecture et à la fermeture du choix de reprise :
+    // focus sur le dernier épisode lu (sinon le premier).
+    LaunchedEffect(refocus) {
         val index = episodes.indexOfFirst { it.id == focusEpisodeId }.coerceAtLeast(0)
         if (listState.layoutInfo.visibleItemsInfo.none { it.index == index }) listState.scrollToItem(index)
         withFrameNanos { }
         focusManager.clearFocus(force = true)
         runCatching { restoreFocus.requestFocus() }
     }
+}
+
+/** Compte M3U : saisons et épisodes rangés pendant la lecture du fichier. */
+private suspend fun m3uSeriesInfo(dao: SeriesDao, series: SeriesEntity): SeriesInfo {
+    val episodes = dao.m3uEpisodes(series.seriesId).map { row ->
+        Episode(
+            id = row.id,
+            season = row.season,
+            number = row.number,
+            title = row.title,
+            containerExtension = com.lumio.tv.m3u.M3uLive.extensionOf(row.streamUrl),
+            durationLabel = "",
+            plot = "",
+            streamUrl = row.streamUrl,
+        )
+    }
+    return SeriesInfo(
+        plot = "",
+        year = "",
+        genre = "",
+        rating = "",
+        cast = "",
+        coverUrl = series.coverUrl,
+        seasons = episodes.groupBy { it.season }.toSortedMap().map { (season, list) -> season to list },
+    )
 }
 
 /**

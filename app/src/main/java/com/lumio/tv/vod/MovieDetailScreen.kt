@@ -35,8 +35,14 @@ import androidx.compose.ui.unit.sp
 import androidx.tv.material3.Button
 import androidx.tv.material3.Text
 import coil.compose.AsyncImage
+import com.lumio.tv.account.Account
 import com.lumio.tv.account.AccountStore
+import com.lumio.tv.account.M3uAccount
 import com.lumio.tv.account.XtreamAccount
+import com.lumio.tv.data.PlaybackPositionEntity
+import com.lumio.tv.m3u.M3uCredentials
+import com.lumio.tv.resume.formatPosition
+import com.lumio.tv.resume.resumable
 import com.lumio.tv.data.MovieEntity
 import com.lumio.tv.xtream.ApiResult
 import com.lumio.tv.xtream.VodInfo
@@ -52,23 +58,40 @@ private val Muted = Color(0xFFB0B8CC)
 private sealed interface InfoState {
     data object Loading : InfoState
     data object Failed : InfoState
+    /** Compte M3U : pas de fiche détaillée, seulement le titre et l'affiche du fichier. */
+    data object Reduced : InfoState
     data class Loaded(val info: VodInfo) : InfoState
 }
 
-/** Fiche d'un film : `get_vod_info` demandé à l'ouverture, jamais stocké. */
+/**
+ * Fiche d'un film : `get_vod_info` demandé à l'ouverture, jamais stocké (Xtream).
+ * Compte M3U : fiche réduite au titre et à l'affiche.
+ */
 @Composable
 fun MovieDetailScreen(
     movie: MovieEntity,
     categoryName: String,
     accountStore: AccountStore,
-    onPlay: (account: XtreamAccount, extension: String) -> Unit,
+    /** Position enregistrée de ce film (null si jamais commencé). */
+    resume: PlaybackPositionEntity?,
+    isFavorite: Boolean,
+    onToggleFavorite: () -> Unit,
+    /** URL jouable (contient les identifiants : jamais journalisée), extension et position de départ. */
+    onPlay: (url: String, extension: String, startPositionMs: Long) -> Unit,
 ) {
     val context = LocalContext.current
     val mxPackage = remember { ExternalPlayer.mxPlayerPackage(context) }
     var mxError by remember { mutableStateOf(false) }
-    val account by produceState<XtreamAccount?>(null) { value = withContext(Dispatchers.IO) { accountStore.load() } }
+    val account by produceState<Account?>(null) { value = withContext(Dispatchers.IO) { accountStore.loadAccount() } }
     val info by produceState<InfoState>(InfoState.Loading, account) {
-        val acc = account ?: return@produceState
+        val acc = when (val a = account) {
+            null -> return@produceState
+            is M3uAccount -> {
+                value = InfoState.Reduced
+                return@produceState
+            }
+            is XtreamAccount -> a
+        }
         var result = XtreamApi.vodInfo(acc, movie.streamId)
         if (result !is ApiResult.Success) result = XtreamApi.vodInfo(acc, movie.streamId)
         value = (result as? ApiResult.Success)?.let { InfoState.Loaded(it.value) } ?: InfoState.Failed
@@ -76,6 +99,13 @@ fun MovieDetailScreen(
     val loaded = (info as? InfoState.Loaded)?.info
     // L'extension de la fiche fait foi ; à défaut, celle de la liste.
     val extension = loaded?.containerExtension ?: movie.containerExtension
+
+    /** URL jouable selon le type de compte. */
+    fun playUrl(): String? = when (val a = account) {
+        is XtreamAccount -> XtreamUrls.movie(a, movie.streamId, extension)
+        is M3uAccount -> movie.streamUrl?.let { M3uCredentials.of(a).resolve(it) }
+        null -> null
+    }
 
     val playFocus = remember { FocusRequester() }
     val focusManager = LocalFocusManager.current
@@ -100,7 +130,7 @@ fun MovieDetailScreen(
         }
 
         Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(14.dp)) {
-            Text(movie.name, color = Color.White, fontSize = 38.sp, fontWeight = FontWeight.Bold, maxLines = 2, overflow = TextOverflow.Ellipsis)
+            Text(movie.name, color = Color.White, fontSize = 38.sp, lineHeight = 46.sp, fontWeight = FontWeight.Bold, maxLines = 2, overflow = TextOverflow.Ellipsis)
             val meta = listOfNotNull(
                 loaded?.year?.takeIf { it.isNotEmpty() },
                 loaded?.durationLabel?.takeIf { it.isNotEmpty() },
@@ -112,6 +142,7 @@ fun MovieDetailScreen(
             when (val state = info) {
                 InfoState.Loading -> Text("Chargement de la fiche…", color = Muted, fontSize = 20.sp)
                 InfoState.Failed -> Text("Fiche indisponible", color = Muted, fontSize = 20.sp)
+                InfoState.Reduced -> Text("Pas de fiche détaillée pour un compte M3U.", color = Muted, fontSize = 20.sp)
                 is InfoState.Loaded -> {
                     Text(
                         state.info.plot.ifEmpty { "Pas de résumé pour ce film." },
@@ -128,25 +159,45 @@ fun MovieDetailScreen(
 
             Spacer(Modifier.height(12.dp))
             Row(horizontalArrangement = Arrangement.spacedBy(20.dp)) {
-                Button(
-                    onClick = { account?.let { onPlay(it, extension) } },
-                    modifier = Modifier.focusRequester(playFocus),
-                ) { Text("Lire", fontSize = 20.sp) }
+                if (resume != null && resume.resumable) {
+                    // Film commencé : « Reprendre » a le focus, « Depuis le début » à côté.
+                    Button(
+                        onClick = { playUrl()?.let { onPlay(it, extension, resume.positionMs) } },
+                        modifier = Modifier.focusRequester(playFocus),
+                    ) { Text("Reprendre à ${formatPosition(resume.positionMs)}", fontSize = 20.sp) }
+                    Button(onClick = { playUrl()?.let { onPlay(it, extension, 0) } }) { Text("Depuis le début", fontSize = 20.sp) }
+                } else {
+                    Button(
+                        onClick = { playUrl()?.let { onPlay(it, extension, 0) } },
+                        modifier = Modifier.focusRequester(playFocus),
+                    ) { Text("Lire", fontSize = 20.sp) }
+                }
                 if (mxPackage != null) {
                     Button(onClick = {
-                        val acc = account ?: return@Button
+                        val url = playUrl() ?: return@Button
                         // MX Player reçoit une adresse locale sans identifiants ; Lumio TV relaie le flux.
-                        val localUrl = LocalRelay.publish(XtreamUrls.movie(acc, movie.streamId, extension), extension)
+                        val localUrl = LocalRelay.publish(url, extension)
                         RelayService.start(context)
                         mxError = !ExternalPlayer.openInMxPlayer(context, mxPackage, localUrl, movie.name)
-                    }) { Text("Ouvrir avec MX Player", fontSize = 20.sp) }
+                    }) {
+                        // Avec « Reprendre » et « Depuis le début », le libellé court tient sur la ligne.
+                        Text(if (resume?.resumable == true) "MX Player" else "Ouvrir avec MX Player", fontSize = 20.sp, maxLines = 1)
+                    }
                 }
             }
+            // Bas depuis les boutons de lecture.
+            Button(onClick = onToggleFavorite) {
+                Text(if (isFavorite) "★ Retirer des favoris" else "☆ Ajouter aux favoris", fontSize = 18.sp)
+            }
             if (mxError) Text("MX Player n'a pas pu s'ouvrir", color = Accent, fontSize = 18.sp)
+            if (resume != null && resume.resumable) {
+                Text("Vu jusqu'à ${formatPosition(resume.positionMs)} sur ${formatPosition(resume.durationMs)}", color = Muted, fontSize = 17.sp)
+            }
         }
     }
 
-    LaunchedEffect(Unit) {
+    // La position arrive après l'ouverture : quand « Lire » devient « Reprendre », le focus suit.
+    LaunchedEffect(resume?.resumable == true) {
         withFrameNanos { }
         focusManager.clearFocus(force = true)
         runCatching { playFocus.requestFocus() }

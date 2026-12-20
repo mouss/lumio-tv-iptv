@@ -14,6 +14,10 @@ import java.util.Locale
  *    en fin de nom ; sinon « VOD - » / « SRS - » est retiré et les règles ci-dessus s'appliquent au reste,
  *    puis un premier mot de langue ou de pays (« FRENCH 4K », « GERMANY NETFLIX »),
  *    puis l'écriture arabe.
+ * 5. Groupes canadiens (`CA ◉ QUEBECOISE`, `|CA| QUÉBEC`…) : FR s'ils parlent du Québec
+ *    (« Québec », « Québécois(e)(s) », avec ou sans accent) ; les autres groupes `CA` restent hors FR.
+ * 6. Groupes africains à symbole (`AF ❖ SENEGAL`, `AF ✪ …`) : FR si le nom commence par un pays
+ *    d'Afrique francophone ou par Canal+ (même table que `|AF|`) ; les autres restent hors FR.
  * Tout ce qui reste douteux renvoie [OTHER].
  */
 object LanguageDetector {
@@ -54,7 +58,8 @@ object LanguageDetector {
         "FRANCE" to "FR", "BELGIQUE" to "FR", "BELGIUM WL" to "FR", "LIGUE 1" to "FR",
         "L'EQUIPE" to "FR", "CANAL+" to "FR", "C+ " to "FR", "LE " to "FR", "LES " to "FR",
         "SENEGAL" to "FR", "MALI" to "FR", "CONGO" to "FR", "GABON" to "FR",
-        "CAMEROON" to "FR", "CAMEROUN" to "FR", "COTE D'IVOIRE" to "FR",
+        "CAMEROON" to "FR", "CAMEROUN" to "FR", "COTE D'IVOIRE" to "FR", "COTE D IVOIRE" to "FR",
+        "GUINEE" to "FR", "BENIN" to "FR", "TOGO" to "FR", "BURKINA" to "FR", "NIGER " to "FR",
         // Anglais
         "USA" to "EN", "UNITED STATES" to "EN", "CANADA" to "EN", "AHL" to "EN", "NHL" to "EN",
         "ENGLISH" to "EN", "24/7 ENGLISH" to "EN", "IRELAND" to "EN", "AUSTRALIA" to "EN",
@@ -110,12 +115,34 @@ object LanguageDetector {
             return SUFFIX_LANGUAGES[match.groupValues[1].uppercase(Locale.ROOT)] ?: OTHER
         }
         val withoutVod = name.replace(CATALOG_PREFIX, "")
+        if (isQuebecGroup(withoutVod)) return "FR"
+        if (isFrenchAfricaGroup(withoutVod)) return "FR"
         val byPrefix = detectPrefixed(withoutVod)
         if (byPrefix != OTHER) return byPrefix
         val firstWord = normalize(withoutVod).split(WORD_SEPARATORS).firstOrNull { it.isNotEmpty() }
         FIRST_WORD_LANGUAGES[firstWord]?.let { return it }
         if (ARABIC.containsMatchIn(name)) return "AR"
         return OTHER
+    }
+
+    /**
+     * Préfixe `CA` seul (pas `CAR`, `CAN`…), sous l'une des formes de préfixe connues,
+     * suivi d'un nom qui mentionne le Québec.
+     */
+    private val CANADA_PREFIX = Regex("""^\s*(?:\|\s*CA\s*\||\[\s*CA\s*]|CA(?![A-Za-z0-9]))""", RegexOption.IGNORE_CASE)
+    private val QUEBEC_WORD = Regex("""(?<![A-Z])QUEBEC(?:OIS|OISE|OISES)?(?![A-Z])""")
+
+    private fun isQuebecGroup(name: String): Boolean {
+        val match = CANADA_PREFIX.find(name) ?: return false
+        return QUEBEC_WORD.containsMatchIn(normalize(name.substring(match.range.last + 1)))
+    }
+
+    /** Préfixe `AF` suivi d'un symbole décoratif (`❖`, `✪`, `◉`…), pas d'une lettre ni d'un séparateur connu. */
+    private val AFRICA_SYMBOL_PREFIX = Regex("""^\s*AF\s*[^\p{L}\p{N}\s|\[\]:\-]+\s*""", RegexOption.IGNORE_CASE)
+
+    private fun isFrenchAfricaGroup(name: String): Boolean {
+        val match = AFRICA_SYMBOL_PREFIX.find(name) ?: return false
+        return fromRegion("AF", name.substring(match.range.last + 1)) == "FR"
     }
 
     private fun detectPrefixed(name: String): String {

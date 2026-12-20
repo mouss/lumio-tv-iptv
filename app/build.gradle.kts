@@ -54,6 +54,8 @@ dependencies {
     implementation(libs.androidx.room.ktx)
     ksp(libs.androidx.room.compiler)
     implementation(libs.coil.compose)
+    // Étape 17 : rafraîchissement du catalogue en arrière-plan (une fois par jour).
+    implementation(libs.androidx.work.runtime)
 
     testImplementation(libs.junit)
 }

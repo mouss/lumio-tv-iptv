@@ -31,6 +31,8 @@ data class Episode(
     val containerExtension: String,
     val durationLabel: String,
     val plot: String,
+    /** Compte M3U : URL sans identifiants. Null pour Xtream (URL construite à partir de [id]). */
+    val streamUrl: String? = null,
 )
 
 /** Fiche d'une série : informations et épisodes rangés par saison (saisons triées). */

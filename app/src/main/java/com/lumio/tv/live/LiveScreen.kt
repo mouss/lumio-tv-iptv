@@ -22,6 +22,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
@@ -58,6 +59,8 @@ import com.lumio.tv.data.SyncStateEntity
 import com.lumio.tv.epg.EpgRepository
 import com.lumio.tv.epg.EpgSummary
 import com.lumio.tv.epg.rememberEpgState
+import com.lumio.tv.favorites.FAVORITES_CATEGORY_ID
+import com.lumio.tv.favorites.channelFavoriteKey
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import java.text.SimpleDateFormat
@@ -92,6 +95,11 @@ fun LiveScreen(
     sync: LiveSync,
     ui: LiveUiState,
     epg: EpgRepository,
+    /** Chaînes favorites (catégorie « Favoris » en tête, absente s'il n'y en a pas). */
+    favoriteChannels: List<ChannelEntity>,
+    favoriteKeys: Set<String>,
+    /** Appui long sur une chaîne : ajout ou retrait des favoris. */
+    onToggleFavorite: (channel: ChannelEntity, categoryName: String) -> Unit,
     /** Chaînes de la catégorie, index de la chaîne choisie, nom de la catégorie (pour le zapping). */
     onPlay: (channels: List<ChannelEntity>, index: Int, categoryName: String) -> Unit,
 ) {
@@ -112,8 +120,26 @@ fun LiveScreen(
         }
     }
 
-    val categoryId = ui.selectedCategoryId?.takeIf { id -> categories?.any { it.id == id } == true }
-        ?: categories?.firstOrNull()?.id
+    // « Favoris » en tête de liste dès qu'une chaîne y est.
+    val shownCategories = categories?.let { list ->
+        if (favoriteChannels.isEmpty()) list
+        else listOf(CategoryEntity(FAVORITES_CATEGORY_ID, "★ Favoris", "", -1, favoriteChannels.size)) + list
+    }
+    val categoryId = ui.selectedCategoryId?.takeIf { id -> shownCategories?.any { it.id == id } == true }
+        ?: shownCategories?.firstOrNull()?.id
+    // La catégorie affichée est retenue : l'arrivée de « Favoris » en tête ne la change pas.
+    LaunchedEffect(categoryId) {
+        if (ui.selectedCategoryId == null && categoryId != null) ui.selectedCategoryId = categoryId
+    }
+    // Dernière chaîne retirée depuis « Favoris » : la catégorie disparaît, le focus va sur la première catégorie.
+    var categoryRefocus by remember { mutableIntStateOf(0) }
+    LaunchedEffect(favoriteChannels.isEmpty()) {
+        if (favoriteChannels.isEmpty() && ui.selectedCategoryId == FAVORITES_CATEGORY_ID) {
+            ui.selectedCategoryId = categories?.firstOrNull()?.id
+            ui.lastChannelStreamId = null
+            categoryRefocus++
+        }
+    }
 
     Column(
         modifier = Modifier
@@ -124,7 +150,7 @@ fun LiveScreen(
     ) {
         Header(syncState?.value, status, onRefresh = sync::start)
 
-        val list = categories
+        val list = shownCategories
         when {
             list == null -> Unit
             list.isEmpty() -> EmptyState(status, syncState?.value, onRetry = sync::start)
@@ -133,6 +159,7 @@ fun LiveScreen(
                     categories = list,
                     selectedId = categoryId,
                     ui = ui,
+                    refocus = categoryRefocus,
                     modifier = Modifier.width(360.dp).fillMaxHeight(),
                 )
                 if (categoryId != null) {
@@ -140,8 +167,14 @@ fun LiveScreen(
                     ChannelList(
                         dao = dao,
                         categoryId = categoryId,
+                        favoriteChannels = favoriteChannels,
+                        favoriteKeys = favoriteKeys,
                         ui = ui,
                         epg = epg,
+                        onLongPress = { channel ->
+                            // Dans « Favoris », la vraie catégorie de la chaîne est gardée dans le favori.
+                            onToggleFavorite(channel, if (categoryId == FAVORITES_CATEGORY_ID) "" else categoryName)
+                        },
                         onPlay = { channels, index -> onPlay(channels, index, categoryName) },
                         modifier = Modifier.weight(1f).fillMaxHeight(),
                     )
@@ -172,7 +205,8 @@ private fun Header(state: SyncStateEntity?, status: SyncStatus, onRefresh: () ->
 
 private fun statusLabel(state: SyncStateEntity?, status: SyncStatus): String = when {
     status is SyncStatus.Running ->
-        if (status.total == 0) "Synchronisation…" else "Synchronisation… ${status.done} / ${status.total} catégories"
+        if (status.label != null) status.label
+        else if (status.total == 0) "Synchronisation…" else "Synchronisation… ${status.done} / ${status.total} catégories"
     status is SyncStatus.Finished && !status.success -> "Échec : ${status.message}"
     state == null -> ""
     else -> {
@@ -219,6 +253,7 @@ private fun CategoryList(
     categories: List<CategoryEntity>,
     selectedId: String?,
     ui: LiveUiState,
+    refocus: Int,
     modifier: Modifier,
 ) {
     val focusManager = LocalFocusManager.current
@@ -252,9 +287,17 @@ private fun CategoryList(
         }
     }
 
+    // « Favoris » vient d'apparaître en tête alors que la liste était en haut : on la montre.
+    val firstId = categories.firstOrNull()?.id
+    LaunchedEffect(firstId) {
+        if (firstId == FAVORITES_CATEGORY_ID && ui.categoryListState.firstVisibleItemIndex <= 1) {
+            ui.categoryListState.scrollToItem(0)
+        }
+    }
+
     // À l'arrivée sur l'écran (sauf retour du lecteur), le focus va sur la catégorie sélectionnée.
-    LaunchedEffect(Unit) {
-        if (ui.lastChannelStreamId != null) return@LaunchedEffect
+    LaunchedEffect(refocus) {
+        if (refocus == 0 && ui.lastChannelStreamId != null) return@LaunchedEffect
         val index = categories.indexOfFirst { it.id == selectedId }.coerceAtLeast(0)
         if (ui.categoryListState.layoutInfo.visibleItemsInfo.none { it.index == index }) {
             ui.categoryListState.scrollToItem(index)
@@ -271,19 +314,26 @@ private fun CategoryList(
 private fun ChannelList(
     dao: LiveDao,
     categoryId: String,
+    favoriteChannels: List<ChannelEntity>,
+    favoriteKeys: Set<String>,
     ui: LiveUiState,
     epg: EpgRepository,
+    onLongPress: (ChannelEntity) -> Unit,
     onPlay: (channels: List<ChannelEntity>, index: Int) -> Unit,
     modifier: Modifier,
 ) {
     // Chaîne qui a le focus : c'est la seule dont on affiche (et demande) l'EPG.
     var focusedStreamId by remember { mutableStateOf<Long?>(null) }
-    val channels by produceState<List<ChannelEntity>?>(null, categoryId) {
-        dao.channels(categoryId).collect { value = it }
+    val catalogChannels by produceState<List<ChannelEntity>?>(null, categoryId) {
+        if (categoryId != FAVORITES_CATEGORY_ID) dao.channels(categoryId).collect { value = it }
     }
+    val channels = if (categoryId == FAVORITES_CATEGORY_ID) favoriteChannels else catalogChannels
     val focusManager = LocalFocusManager.current
     val restoreFocus = remember { FocusRequester() }
     val firstChannelFocus = remember { FocusRequester() }
+    // Chaîne retirée depuis « Favoris » : le focus passe à celle qui prend sa place.
+    var pendingFocusIndex by remember { mutableStateOf<Int?>(null) }
+    val pendingFocus = remember { FocusRequester() }
     val scope = rememberCoroutineScope()
 
     // Nouvelle catégorie : la liste repart du haut (sauf au retour du lecteur).
@@ -317,9 +367,16 @@ private fun ChannelList(
                     ui.lastChannelStreamId = channel.streamId
                     onPlay(list, index)
                 },
+                onLongClick = {
+                    if (categoryId == FAVORITES_CATEGORY_ID) pendingFocusIndex = index
+                    onLongPress(channel)
+                },
                 modifier = Modifier
                     .then(if (channel.streamId == ui.lastChannelStreamId) Modifier.focusRequester(restoreFocus) else Modifier)
                     .then(if (index == 0) Modifier.focusRequester(firstChannelFocus) else Modifier)
+                    .then(
+                        if (index == pendingFocusIndex?.coerceAtMost(list.lastIndex)) Modifier.focusRequester(pendingFocus) else Modifier,
+                    )
                     .onFocusChanged { state ->
                         if (state.isFocused) focusedStreamId = channel.streamId
                         else if (focusedStreamId == channel.streamId) focusedStreamId = null
@@ -358,8 +415,16 @@ private fun ChannelList(
                         EpgSummary(rememberEpgState(epg, channel, settleMs = 400), fontSize = 16.sp)
                     }
                 }
+                if (channelFavoriteKey(channel.streamId) in favoriteKeys) Text("★", color = Accent, fontSize = 22.sp)
             }
         }
+    }
+
+    LaunchedEffect(list.size) {
+        if (pendingFocusIndex == null) return@LaunchedEffect
+        withFrameNanos { }
+        runCatching { pendingFocus.requestFocus() }
+        pendingFocusIndex = null
     }
 
     // Retour du lecteur : focus sur la chaîne qui vient d'être regardée.
@@ -407,12 +472,14 @@ private fun Logo(url: String?) {
 private fun ListRow(
     selected: Boolean,
     onClick: () -> Unit,
+    onLongClick: (() -> Unit)? = null,
     modifier: Modifier = Modifier,
     content: @Composable androidx.compose.foundation.layout.RowScope.() -> Unit,
 ) {
     val shape = RoundedCornerShape(10.dp)
     Surface(
         onClick = onClick,
+        onLongClick = onLongClick,
         modifier = modifier.fillMaxWidth(),
         shape = ClickableSurfaceDefaults.shape(shape),
         colors = ClickableSurfaceDefaults.colors(

@@ -43,7 +43,10 @@ sealed interface EpgState {
  */
 @Composable
 fun rememberEpgState(epg: EpgRepository, channel: ChannelEntity, settleMs: Long): EpgState {
-    val state by produceState<EpgState>(EpgState.Loading, channel.streamId) {
+    // Compte M3U : pas d'EPG, et aucune requête.
+    val noEpg = !EpgRepository.hasEpg(channel)
+    val state by produceState<EpgState>(if (noEpg) EpgState.Unavailable else EpgState.Loading, channel.streamId) {
+        if (noEpg) return@produceState
         delay(settleMs)
         while (true) {
             val waitMs = when (val result = epg.nowNext(channel)) {

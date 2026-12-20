@@ -30,4 +30,6 @@ data class MovieEntity(
     val containerExtension: String,
     /** Ordre du serveur dans la catégorie. */
     val position: Int,
+    /** Compte M3U : URL du film sans identifiants (voir M3uCredentials). Null pour Xtream. */
+    val streamUrl: String? = null,
 )

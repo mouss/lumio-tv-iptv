@@ -28,3 +28,18 @@ data class SeriesEntity(
     val rating: String,
     val position: Int,
 )
+
+/**
+ * Épisode d'une série d'un compte M3U (le fichier ne permet pas de les demander à l'ouverture
+ * de la fiche, comme `get_series_info` pour Xtream). Seuls ceux des langues retenues sont gardés.
+ */
+@Entity(tableName = "m3u_episodes", indices = [Index("seriesId")])
+data class M3uEpisodeEntity(
+    @PrimaryKey val id: Long,
+    val seriesId: Long,
+    val season: Int,
+    val number: Int,
+    val title: String,
+    /** URL sans identifiants (voir M3uCredentials). */
+    val streamUrl: String,
+)
