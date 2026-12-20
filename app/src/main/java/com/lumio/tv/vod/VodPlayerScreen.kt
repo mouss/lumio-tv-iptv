@@ -5,6 +5,7 @@ import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -52,6 +53,9 @@ private val Muted = Color(0xFFB0B8CC)
 private const val SEEK_STEP_MS = 10_000L
 private const val BAR_VISIBLE_MS = 4_000L
 
+/** Le bouton « Recommencer » reste un peu plus longtemps que la barre seule. */
+private const val RESTART_VISIBLE_MS = 6_000L
+
 /** Position enregistrée toutes les 10 s pendant la lecture, et à la sortie du lecteur. */
 private const val SAVE_EVERY_S = 10
 
@@ -62,6 +66,7 @@ class NextEpisode(val label: String, val play: () -> Unit)
  * Lecture d'un film ou d'un épisode : OK pause / reprise, droite / gauche avance / recule de 10 s.
  * Une barre (titre, position, durée) s'affiche au début et à chaque action, puis disparaît.
  * À la fin d'un épisode, « Épisode suivant » est proposé (bouton déjà sélectionné).
+ * Haut affiche la barre avec « Recommencer » sélectionné : OK repart de 0:00, Retour le cache.
  */
 @Composable
 fun VodPlayerScreen(
@@ -78,13 +83,23 @@ fun VodPlayerScreen(
     var barToken by remember { mutableIntStateOf(0) }
     var ended by remember(url) { mutableStateOf(false) }
     var showTracks by remember { mutableStateOf(false) }
+    var restartShown by remember(url) { mutableStateOf(false) }
+    // OK n'agit que s'il a été enfoncé pendant que le bouton était affiché (pas un relâché d'avant).
+    var restartArmed by remember(url) { mutableStateOf(false) }
+    // Dernière position relevée ; partagée avec le suivi pour que « Recommencer » l'efface aussitôt.
+    val lastPosition = remember(url) { longArrayOf(-1L, -1L) }
     fun showBar() {
         barVisible = true
         barToken++
     }
+    fun hideRestart() {
+        restartShown = false
+        restartArmed = false
+    }
     LaunchedEffect(barToken) {
-        delay(BAR_VISIBLE_MS)
+        delay(if (restartShown) RESTART_VISIBLE_MS else BAR_VISIBLE_MS)
         barVisible = false
+        hideRestart()
     }
 
     val currentOnPosition by rememberUpdatedState(onPosition)
@@ -101,6 +116,33 @@ fun VodPlayerScreen(
         showTracks = showTracks,
         onShowTracksChange = { showTracks = it },
         onKey = { event, player ->
+            if (restartShown) {
+                when (event.keyCode) {
+                    KeyEvent.KEYCODE_DPAD_CENTER, KeyEvent.KEYCODE_ENTER, KeyEvent.KEYCODE_NUMPAD_ENTER -> {
+                        if (event.action == KeyEvent.ACTION_DOWN && event.repeatCount == 0) restartArmed = true
+                        if (event.action == KeyEvent.ACTION_UP && restartArmed) {
+                            hideRestart()
+                            restart(player, lastPosition, currentOnPosition)
+                            showBar()
+                        }
+                        return@PlayerScreen true
+                    }
+                    KeyEvent.KEYCODE_BACK -> {
+                        // Retour cache le bouton sans quitter la lecture.
+                        if (event.action == KeyEvent.ACTION_UP) {
+                            hideRestart()
+                            showBar()
+                        }
+                        return@PlayerScreen true
+                    }
+                    KeyEvent.KEYCODE_DPAD_UP -> {
+                        if (event.action == KeyEvent.ACTION_DOWN) showBar()
+                        return@PlayerScreen true
+                    }
+                    // Les autres touches cachent le bouton et gardent leur rôle.
+                    else -> if (event.action == KeyEvent.ACTION_DOWN) hideRestart()
+                }
+            }
             when (event.keyCode) {
                 KeyEvent.KEYCODE_DPAD_RIGHT, KeyEvent.KEYCODE_MEDIA_FAST_FORWARD -> {
                     // Sur l'appui, répétitions comprises : garder la touche enfoncée avance par pas de 10 s.
@@ -129,6 +171,11 @@ fun VodPlayerScreen(
                     true
                 }
                 KeyEvent.KEYCODE_DPAD_UP -> {
+                    // Haut : barre avec « Recommencer » sélectionné.
+                    if (event.action == KeyEvent.ACTION_DOWN && event.repeatCount == 0 && !ended) {
+                        restartArmed = false
+                        restartShown = true
+                    }
                     if (event.action == KeyEvent.ACTION_DOWN) showBar()
                     true
                 }
@@ -136,7 +183,7 @@ fun VodPlayerScreen(
             }
         },
     ) { player ->
-        PositionTracker(player, url, onPosition)
+        PositionTracker(player, url, lastPosition, onPosition)
         if (ended) EndPanel(next, Modifier.align(Alignment.Center))
         AnimatedVisibility(
             visible = barVisible && !ended && !showTracks,
@@ -144,7 +191,7 @@ fun VodPlayerScreen(
             exit = fadeOut(),
             modifier = Modifier.align(Alignment.BottomCenter),
         ) {
-            ProgressBar(player, title)
+            ProgressBar(player, title, restartShown)
         }
     }
 }
@@ -155,9 +202,8 @@ fun VodPlayerScreen(
  * l'épisode suivant, la dernière position de l'ancien ne peut pas être écrite sur le nouveau.
  */
 @Composable
-private fun PositionTracker(player: Player, url: String, onPosition: (Long, Long, Boolean) -> Unit) {
+private fun PositionTracker(player: Player, url: String, last: LongArray, onPosition: (Long, Long, Boolean) -> Unit) {
     val save = remember(url) { onPosition }
-    val last = remember(url) { longArrayOf(-1L, -1L) }
     fun saveLast() {
         if (last[1] > 0) save(last[0], last[1], false)
     }
@@ -214,13 +260,22 @@ private fun EndPanel(next: NextEpisode?, modifier: Modifier) {
     }
 }
 
+/** Repart de 0:00 (même en pause) et enregistre tout de suite la position zéro : plus de « Reprendre à … ». */
+private fun restart(player: Player, last: LongArray, onPosition: (Long, Long, Boolean) -> Unit) {
+    player.seekTo(0)
+    player.play()
+    val duration = player.duration.takeIf { it != C.TIME_UNSET && it > 0 } ?: last[1]
+    last[0] = 0
+    if (duration > 0) onPosition(0, duration, false)
+}
+
 private fun seekBy(player: Player, deltaMs: Long) {
     val duration = player.duration.takeIf { it != C.TIME_UNSET && it > 0 } ?: Long.MAX_VALUE
     player.seekTo((player.currentPosition + deltaMs).coerceIn(0L, duration))
 }
 
 @Composable
-private fun ProgressBar(player: Player, title: String) {
+private fun ProgressBar(player: Player, title: String, restartShown: Boolean) {
     // Position relue toutes les 500 ms tant que la barre est visible.
     val position by produceState(player.currentPosition to player.duration) {
         while (true) {
@@ -239,6 +294,7 @@ private fun ProgressBar(player: Player, title: String) {
             .padding(start = 64.dp, end = 64.dp, top = 48.dp, bottom = 40.dp),
     ) {
         Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
+            if (restartShown) RestartButton()
             Text(title, color = Color.White, fontSize = 30.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
             Box(
                 modifier = Modifier
@@ -254,6 +310,22 @@ private fun ProgressBar(player: Player, title: String) {
                 Text(if (hasDuration) formatTime(duration) else "", color = Muted, fontSize = 20.sp, modifier = Modifier.weight(1f), textAlign = TextAlign.End)
             }
         }
+    }
+}
+
+/** Bouton dessiné comme sélectionné : les touches restent au lecteur, OK le déclenche. */
+@Composable
+private fun RestartButton() {
+    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(18.dp)) {
+        Box(
+            modifier = Modifier
+                .border(3.dp, Color.White, RoundedCornerShape(28.dp))
+                .background(Accent, RoundedCornerShape(28.dp))
+                .padding(horizontal = 28.dp, vertical = 12.dp),
+        ) {
+            Text("↺ Recommencer", color = Color(0xFF101424), fontSize = 22.sp, fontWeight = FontWeight.Bold)
+        }
+        Text("OK pour repartir du début · Retour pour annuler", color = Muted, fontSize = 18.sp)
     }
 }
 

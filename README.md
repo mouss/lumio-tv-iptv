@@ -14,7 +14,7 @@ Tout se pilote à la télécommande (D-pad, OK, Retour), avec un focus toujours 
 | **Direct** | Catégories et chaînes avec logos, cache local (affichage sans réseau), zapping haut / bas en boucle, bandeau numéro / logo / nom, EPG « en cours / ensuite » demandé chaîne par chaîne (jamais `xmltv.php`). |
 | **Films** | Grille d'affiches, fiche (résumé, durée, année, note), lecture avec avance / recul de 10 s. |
 | **Séries** | Fiche avec saisons et épisodes, lecture, « Épisode suivant » à la fin d'un épisode. |
-| **Reprise** | Position enregistrée pendant la lecture, « Reprendre à … / Recommencer » à l'ouverture, rangée **Continuer** sur l'accueil. |
+| **Reprise** | Position enregistrée pendant la lecture, « Reprendre à … / Recommencer » à l'ouverture, bouton **↺ Recommencer** dans le lecteur (touche Haut), rangée **Continuer** sur l'accueil. |
 | **Favoris** | Appui long sur OK pour ajouter une chaîne, un film ou une série ; onglet Favoris dans Direct, Films et Séries, et espace **Favoris** sur l'accueil avec tous les raccourcis. |
 | **Recherche** | Recherche par nom (sans accents ni majuscules) dans Direct, Films et Séries, résultats en trois colonnes. |
 | **Rafraîchissement** | Catalogue remis à jour une fois par jour en arrière-plan (WorkManager) et au lancement si le cache a plus de 24 h ou si la dernière synchronisation a échoué. |
@@ -129,6 +129,7 @@ Le projet avance **une étape à la fois**, selon [`PLAN.md`](PLAN.md) (source d
 - [x] 17 · Rafraîchissement automatique
 - [x] 18 · Groupes québécois comptés en français
 - [x] 19 · Groupes d'Afrique francophone comptés en français
+- [x] 20 · Bouton « Recommencer » dans le lecteur
 
 ## Licence
 
